@@ -1,0 +1,2123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MC 原版一键开服器 v1.0</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --bg-side: rgba(13, 19, 34, 0.88);
+    --card: rgba(19, 27, 46, 0.78);
+    --card-solid: #131b2e;
+    --card-hov: rgba(26, 37, 62, 0.92);
+    --inset: rgba(8, 12, 24, 0.85);
+    --border: rgba(148, 163, 184, 0.13);
+    --border-hi: rgba(148, 163, 184, 0.24);
+    --text: #f1f5f9;
+    --dim: #94a3b8;
+    --muted: #64748b;
+    --emerald: #10b981;
+    --emerald-hov: #34d399;
+    --emerald-soft: rgba(16, 185, 129, 0.14);
+    --blue: #38bdf8;
+    --blue-btn: #2563eb;
+    --blue-soft: rgba(56, 189, 248, 0.13);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.14);
+    --danger: #ef4444;
+    --danger-hov: #f87171;
+    --danger-soft: rgba(239, 68, 68, 0.14);
+    --purple: #c4b5fd;
+    --radius: 14px;
+    --radius-sm: 10px;
+    --font: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    --mono: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  input, select, textarea, .selectable { user-select: text; }
+
+  html, body {
+    height: 100%;
+    font-family: var(--font);
+    color: var(--text);
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  /* 柔和环境光晕 */
+  body::before, body::after {
+    content: "";
+    position: fixed;
+    pointer-events: none;
+    z-index: 0;
+    filter: blur(110px);
+    opacity: 0.26;
+  }
+  body::before {
+    width: 520px; height: 520px;
+    top: -180px; left: -120px;
+    background: radial-gradient(circle, #10b981, transparent 70%);
+  }
+  body::after {
+    width: 540px; height: 540px;
+    bottom: -200px; right: -120px;
+    background: radial-gradient(circle, #3b82f6, transparent 70%);
+  }
+
+  /* 超细现代滚动条 */
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.22); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.38); }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    height: calc(100vh - 34px);
+    width: 100vw;
+  }
+
+  /* ---------- 一体化自定义标题栏 ---------- */
+  .titlebar {
+    position: relative;
+    z-index: 50;
+    height: 34px;
+    width: 100vw;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-side);
+    border-bottom: 1px solid var(--border);
+    padding-left: 12px;
+    backdrop-filter: blur(20px);
+  }
+  .tb-drag {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--dim);
+    cursor: default;
+  }
+  .tb-controls {
+    display: flex;
+    height: 100%;
+  }
+  .tb-btn {
+    width: 44px;
+    height: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+  }
+  .tb-btn:hover {
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--text);
+  }
+  .tb-btn.tb-close:hover {
+    background: #ef4444;
+    color: #ffffff;
+  }
+
+  /* ---------- 左侧导航栏 ---------- */
+  .sidebar {
+    width: 224px;
+    min-width: 224px;
+    background: var(--bg-side);
+    backdrop-filter: blur(20px);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 18px 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 4px 6px 18px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+  .brand-logo {
+    width: 38px; height: 38px;
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 6px 18px rgba(16,185,129,0.28);
+    flex-shrink: 0;
+  }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+  .brand-sub { font-size: 11px; color: var(--emerald); margin-top: 2px; font-weight: 600; }
+
+  .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    outline: none;
+    background: transparent;
+    color: var(--dim);
+    font-size: 13.5px;
+    font-family: var(--font);
+    cursor: pointer;
+    transition: all 0.16s ease;
+    text-align: left;
+  }
+  .nav-btn svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.85; }
+  .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+  .nav-btn.active {
+    background: linear-gradient(135deg, rgba(16,185,129,0.18), rgba(56,189,248,0.10));
+    border-color: rgba(16,185,129,0.32);
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .nav-btn.active svg { color: var(--emerald); opacity: 1; }
+  .nav-badge {
+    margin-left: auto;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: var(--emerald-soft);
+    color: #6ee7b7;
+    font-weight: 600;
+  }
+
+  .side-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    margin-top: 12px;
+  }
+  .side-stat {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--dim);
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.03);
+  }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted); flex-shrink: 0;
+  }
+  .dot.green { background: var(--emerald); box-shadow: 0 0 8px rgba(16,185,129,0.8); animation: pulse 2s infinite; }
+  .dot.amber { background: var(--amber); box-shadow: 0 0 8px rgba(251,191,36,0.6); }
+  .dot.red { background: var(--danger); }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.45} }
+
+  /* ---------- 主内容区 ---------- */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 20px 24px 18px;
+  }
+  .page { display: none; flex-direction: column; height: 100%; overflow: hidden; }
+  .page.active { display: flex; }
+  .page-scroll { overflow-y: auto; padding-right: 4px; flex: 1; }
+
+  .page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+    flex-shrink: 0;
+  }
+  .page-title { font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
+  .page-desc { font-size: 12.5px; color: var(--dim); margin-top: 3px; }
+
+  /* ---------- 卡片与网格 ---------- */
+  .card {
+    background: var(--card);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    transition: border-color 0.18s ease, background 0.18s ease;
+  }
+  .card:hover { border-color: var(--border-hi); }
+
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+    flex-shrink: 0;
+  }
+  .stat-card { padding: 13px 15px; display: flex; flex-direction: column; gap: 6px; }
+  .stat-label { font-size: 11.5px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+  .stat-val { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat-val.mono { font-family: var(--mono); font-size: 14px; color: #6ee7b7; }
+  .stat-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat-action {
+    margin-top: 2px;
+    display: flex; gap: 6px; align-items: center;
+  }
+
+  /* ---------- 按钮 ---------- */
+  .btn {
+    outline: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hi);
+    background: rgba(255,255,255,0.05);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+  .btn svg { width: 14px; height: 14px; }
+  .btn:hover:not(:disabled) { background: rgba(255,255,255,0.10); border-color: rgba(255,255,255,0.28); transform: translateY(-1px); }
+  .btn:active:not(:disabled) { transform: translateY(0); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn-sm { padding: 5px 10px; font-size: 11.5px; border-radius: 8px; }
+  .btn-lg { padding: 10px 20px; font-size: 13.5px; font-weight: 700; border-radius: 11px; }
+
+  .btn-primary {
+    background: linear-gradient(135deg, #10b981, #059669);
+    border-color: rgba(52,211,153,0.45);
+    color: #052e16;
+    font-weight: 700;
+    box-shadow: 0 4px 16px rgba(16,185,129,0.28);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #34d399, #10b981);
+    box-shadow: 0 6px 22px rgba(16,185,129,0.4);
+  }
+  .btn-blue {
+    background: var(--blue-soft);
+    border-color: rgba(56,189,248,0.35);
+    color: #7dd3fc;
+  }
+  .btn-blue:hover:not(:disabled) { background: rgba(56,189,248,0.22); }
+  .btn-amber {
+    background: var(--amber-soft);
+    border-color: rgba(251,191,36,0.35);
+    color: #fde68a;
+  }
+  .btn-amber:hover:not(:disabled) { background: rgba(251,191,36,0.22); }
+  .btn-danger {
+    background: var(--danger-soft);
+    border-color: rgba(239,68,68,0.38);
+    color: #fca5a5;
+  }
+  .btn-danger:hover:not(:disabled) { background: rgba(239,68,68,0.26); color: #fff; }
+  .btn-danger-solid {
+    background: linear-gradient(135deg, #ef4444, #dc2626);
+    border-color: rgba(248,113,113,0.45);
+    color: #fff;
+    font-weight: 700;
+  }
+
+  /* ---------- 表单与开关 ---------- */
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 12px; color: var(--dim); font-weight: 500; }
+  .input, .select {
+    width: 100%;
+    background: var(--inset);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    color: var(--text);
+    padding: 8px 11px;
+    font-family: var(--font);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  .input:focus, .select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(56,189,248,0.12); }
+  .input.mono { font-family: var(--mono); }
+  .select option { background: #131b2e; color: var(--text); }
+
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .switch {
+    position: relative; width: 40px; height: 22px; flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; cursor: pointer; inset: 0;
+    background: rgba(148,163,184,0.22);
+    border-radius: 99px; transition: 0.2s;
+  }
+  .slider::before {
+    content: ""; position: absolute; height: 16px; width: 16px;
+    left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: 0.2s;
+  }
+  .switch input:checked + .slider { background: var(--emerald); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  /* ---------- 主操作条与进度 ---------- */
+  .action-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 10px; flex-shrink: 0;
+  }
+  .action-right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+
+  .progress-wrap {
+    display: flex; align-items: center; gap: 12px;
+    margin-bottom: 10px; flex-shrink: 0;
+  }
+  .progress-track {
+    flex: 1; height: 7px; border-radius: 99px;
+    background: rgba(148,163,184,0.14); overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%; width: 0%; border-radius: 99px;
+    background: linear-gradient(90deg, #10b981, #38bdf8);
+    transition: width 0.25s ease;
+  }
+  .progress-text { font-size: 12px; color: var(--dim); min-width: 210px; text-align: right; white-space: nowrap; }
+
+  /* ---------- 控制台终端 ---------- */
+  .console-card {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: rgba(6, 10, 20, 0.92);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    min-height: 220px;
+    position: relative;
+  }
+  .console-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 14px;
+    background: rgba(15, 23, 42, 0.85);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .console-dots { display: flex; gap: 6px; margin-right: 10px; }
+  .console-dots span { width: 9px; height: 9px; border-radius: 50%; background: rgba(148,163,184,0.28); }
+  .console-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 14px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    user-select: text;
+  }
+  .log-line { white-space: pre-wrap; word-break: break-all; color: #cbd5e1; }
+  .log-line.ok { color: #34d399; }
+  .log-line.info { color: #38bdf8; }
+  .log-line.warn { color: #fbbf24; }
+  .log-line.err { color: #f87171; }
+  .log-line.cmd { color: #c4b5fd; }
+  .log-line.dim { color: #475569; }
+
+  /* 毛玻璃指令补全浮窗 */
+  .cmd-popup {
+    display: none;
+    position: absolute;
+    left: 12px; right: 12px; bottom: 72px;
+    background: rgba(15, 23, 42, 0.96);
+    backdrop-filter: blur(20px);
+    border: 1px solid rgba(56,189,248,0.32);
+    border-radius: 12px;
+    box-shadow: 0 -10px 35px rgba(0,0,0,0.55);
+    overflow: hidden;
+    z-index: 20;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+  .cmd-popup.show { display: block; }
+  .cmd-pop-row {
+    display: flex; align-items: center; gap: 14px;
+    padding: 7px 14px;
+    cursor: pointer;
+    transition: background 0.1s;
+    font-size: 12.5px;
+  }
+  .cmd-pop-row:hover, .cmd-pop-row.active { background: rgba(37, 99, 235, 0.42); }
+  .cmd-pop-key { font-family: var(--mono); color: #7dd3fc; font-weight: 700; min-width: 150px; }
+  .cmd-pop-row.active .cmd-pop-key { color: #fff; }
+  .cmd-pop-desc { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .console-foot {
+    border-top: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.9);
+    padding: 7px 12px 10px;
+    flex-shrink: 0;
+  }
+  .cmd-hint { font-size: 11px; color: var(--muted); margin-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cmd-hint.active { color: var(--blue); }
+  .cmd-row { display: flex; align-items: center; gap: 8px; }
+  .cmd-prompt { font-family: var(--mono); color: var(--blue); font-weight: 700; font-size: 13px; }
+  .cmd-input {
+    flex: 1; background: rgba(5, 8, 17, 0.9);
+    border: 1px solid var(--border-hi);
+    border-radius: 9px; color: #fff;
+    font-family: var(--mono); font-size: 13px;
+    padding: 8px 12px; outline: none;
+  }
+  .cmd-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(56,189,248,0.14); }
+
+  /* ---------- 存档卡片网格 ---------- */
+  .save-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 14px;
+    margin-top: 4px;
+  }
+  .save-card {
+    display: flex; flex-direction: column; gap: 10px;
+    position: relative;
+  }
+  .save-card.selected { border-color: rgba(16,185,129,0.55); box-shadow: 0 0 0 1px rgba(16,185,129,0.22); }
+  .save-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .save-name { font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill {
+    font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 99px;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .pill.run { background: var(--emerald-soft); color: #6ee7b7; }
+  .pill.off { background: rgba(148,163,184,0.12); color: var(--dim); }
+  .save-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--dim); }
+  .chip { padding: 2px 8px; border-radius: 6px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); font-family: var(--mono); }
+  .save-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+
+  /* ---------- 联机页与设置页 ---------- */
+  .two-col { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+  .big-addr-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--inset); border: 1px solid var(--border-hi);
+    border-radius: 12px; padding: 14px 16px; margin: 12px 0;
+  }
+  .big-addr { font-family: var(--mono); font-size: 20px; font-weight: 700; color: #34d399; letter-spacing: 0.5px; }
+  .step-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+  .step-item { display: flex; gap: 11px; align-items: flex-start; font-size: 12.5px; color: var(--dim); line-height: 1.55; }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+    background: var(--emerald-soft); color: #6ee7b7;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11.5px; font-weight: 700;
+  }
+
+  .java-list { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+  .java-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 11px; border-radius: 9px;
+    background: var(--inset); border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .java-ver { padding: 2px 8px; border-radius: 6px; background: var(--blue-soft); color: #7dd3fc; font-weight: 700; font-family: var(--mono); }
+
+  /* ---------- Modal 弹窗 ---------- */
+  .modal-mask {
+    display: none;
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(3, 6, 14, 0.72);
+    backdrop-filter: blur(8px);
+    align-items: center; justify-content: center;
+  }
+  .modal-mask.show { display: flex; }
+  .modal {
+    width: 480px; max-width: 92vw;
+    background: #111827;
+    border: 1px solid var(--border-hi);
+    border-radius: 16px;
+    padding: 22px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.65);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .modal-title { font-size: 16.5px; font-weight: 700; }
+  .modal-desc { font-size: 12.5px; color: var(--dim); line-height: 1.55; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  /* ---------- Toast 通知 ---------- */
+  .toast-wrap {
+    position: fixed; right: 20px; bottom: 20px; z-index: 200;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+  }
+  .toast {
+    background: rgba(15, 23, 42, 0.96);
+    border: 1px solid var(--border-hi);
+    border-left: 3px solid var(--emerald);
+    border-radius: 10px;
+    padding: 10px 15px;
+    font-size: 12.5px;
+    color: var(--text);
+    box-shadow: 0 12px 30px rgba(0,0,0,0.5);
+    animation: slideIn 0.2s ease;
+  }
+  .toast.err { border-left-color: var(--danger); }
+  .toast.warn { border-left-color: var(--amber); }
+  @keyframes slideIn { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+
+  /* ---------- 默认大众极简白主题 (data-theme="light") ---------- */
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f6fb;
+    --bg-side: rgba(255, 255, 255, 0.94);
+    --card: rgba(255, 255, 255, 0.96);
+    --card-solid: #ffffff;
+    --card-hov: #f8fafc;
+    --inset: #f1f5f9;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-hi: rgba(15, 23, 42, 0.16);
+    --text: #0f172a;
+    --dim: #475569;
+    --muted: #64748b;
+    --emerald: #059669;
+    --emerald-hov: #047857;
+    --emerald-soft: rgba(16, 185, 129, 0.12);
+    --blue: #2563eb;
+    --blue-btn: #2563eb;
+    --blue-soft: rgba(37, 99, 235, 0.10);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --danger: #dc2626;
+    --danger-hov: #b91c1c;
+    --danger-soft: rgba(220, 38, 38, 0.09);
+    --purple: #c4b5fd;
+  }
+  :root[data-theme="light"] body::before {
+    background: radial-gradient(circle, #34d399, transparent 70%);
+    opacity: 0.14;
+  }
+  :root[data-theme="light"] body::after {
+    background: radial-gradient(circle, #60a5fa, transparent 70%);
+    opacity: 0.14;
+  }
+  :root[data-theme="light"] .card {
+    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.045);
+  }
+  :root[data-theme="light"] .sidebar {
+    box-shadow: 2px 0 18px rgba(15, 23, 42, 0.04);
+  }
+  :root[data-theme="light"] .console-box {
+    background: #111827;
+    color: #e5e7eb;
+    border-color: rgba(15, 23, 42, 0.14);
+  }
+  :root[data-theme="light"] .cmd-popup {
+    background: rgba(17, 24, 39, 0.97);
+    color: #f3f4f6;
+    border-color: rgba(148, 163, 184, 0.28);
+  }
+  :root[data-theme="light"] .cmd-input,
+  :root[data-theme="light"] .input,
+  :root[data-theme="light"] .select {
+    background: #ffffff;
+    color: #0f172a;
+    border-color: rgba(15, 23, 42, 0.16);
+  }
+  :root[data-theme="light"] select option,
+  :root[data-theme="light"] .select option {
+    background: #ffffff;
+    color: #0f172a;
+  }
+  :root[data-theme="light"] .btn {
+    background: #f1f5f9;
+    color: #0f172a;
+    border-color: rgba(15, 23, 42, 0.12);
+  }
+  :root[data-theme="light"] .btn:hover { background: #e2e8f0; }
+  :root[data-theme="light"] .btn-primary {
+    background: #10b981; color: #ffffff; border-color: #059669;
+  }
+  :root[data-theme="light"] .btn-primary:hover { background: #059669; }
+  :root[data-theme="light"] .btn-blue {
+    background: #2563eb; color: #ffffff; border-color: #1d4ed8;
+  }
+  :root[data-theme="light"] .btn-blue:hover { background: #1d4ed8; }
+  :root[data-theme="light"] .btn-danger-solid { background: #ef4444; color: #ffffff; border-color: #dc2626; }
+  :root[data-theme="light"] .modal {
+    background: #ffffff;
+    color: #0f172a;
+    border-color: rgba(15, 23, 42, 0.14);
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.18);
+  }
+  :root[data-theme="light"] .toast {
+    background: rgba(255, 255, 255, 0.98);
+    color: #0f172a;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.12);
+  }
+  :root[data-theme="light"] .nav-btn.active {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.28);
+    color: #047857;
+  }
+  :root[data-theme="light"] .save-item {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.10);
+  }
+  :root[data-theme="light"] .save-item.active {
+    background: rgba(16, 185, 129, 0.08);
+    border-color: #10b981;
+  }
+  :root[data-theme="light"] .addr-box {
+    background: #ecfdf5;
+    border-color: rgba(16, 185, 129, 0.30);
+    color: #065f46;
+  }
+  :root[data-theme="light"] .stat-val { color: #0f172a; }
+  :root[data-theme="light"] .big-addr { color: #059669; }
+  :root[data-theme="light"] .step-num { color: #059669; }
+  :root[data-theme="light"] .java-ver { color: #1d4ed8; }
+  :root[data-theme="light"] .java-item { color: #0f172a; background: #f8fafc; }
+  :root[data-theme="light"] .boot-loader { background: #f4f6fb; color: #0f172a; }
+  :root[data-theme="light"] .boot-sub { color: #64748b; }
+  :root[data-theme="light"] .boot-spinner {
+    border-color: rgba(16, 185, 129, 0.20);
+    border-top-color: #10b981;
+  }
+
+  /* ---------- 主题切换胶囊 ---------- */
+  .theme-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .theme-opt {
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 6px 4px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: 0.18s;
+  }
+  .theme-opt:hover { color: var(--text); }
+  .theme-opt.active {
+    background: var(--card-solid);
+    color: var(--text);
+    box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+  }
+  .theme-swatch {
+    width: 9px; height: 9px; border-radius: 50%; display: inline-block;
+    border: 1px solid rgba(15,23,42,0.22);
+  }
+  .swatch-light { background: #ffffff; }
+  .swatch-dark { background: #0f172a; border-color: rgba(255,255,255,0.28); }
+
+  /* ---------- 启动即时加载遮罩（杜绝黑屏） ---------- */
+  .boot-loader {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: #090d16;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    transition: opacity 0.28s ease;
+  }
+  .boot-loader.hide {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .boot-spinner {
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    border: 3px solid rgba(16, 185, 129, 0.18);
+    border-top-color: #10b981;
+    animation: bootSpin 0.75s linear infinite;
+  }
+  @keyframes bootSpin { to { transform: rotate(360deg); } }
+  .boot-title { font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
+  .boot-sub { font-size: 12px; color: #94a3b8; }
+</style>
+</head>
+<body>
+<script>
+  try {
+    const savedTheme = localStorage.getItem("mc_launcher_theme") || "light";
+    if (savedTheme !== "dark") document.documentElement.setAttribute("data-theme", "light");
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+</script>
+<div class="boot-loader" id="bootLoader">
+  <svg width="48" height="48" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg" style="border-radius:11px;box-shadow:0 8px 24px rgba(16,185,129,0.32)">
+    <rect width="36" height="36" fill="#5b3a29"/>
+    <rect width="36" height="12" fill="#10b981"/>
+    <rect x="4" y="12" width="7" height="5" fill="#10b981"/>
+    <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
+    <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
+    <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
+    <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
+  </svg>
+  <div class="boot-title">MC 原版一键开服器 v1.0</div>
+  <div class="boot-spinner"></div>
+  <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
+</div>
+<div class="titlebar" ondblclick="if(event.target.closest('.tb-controls')) return; api().win_toggle_maximize();">
+  <div class="tb-drag pywebview-drag-region">
+    <svg width="16" height="16" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg" style="border-radius:4px;flex-shrink:0">
+      <rect width="36" height="36" fill="#5b3a29"/>
+      <rect width="36" height="12" fill="#10b981"/>
+      <rect x="4" y="12" width="7" height="5" fill="#10b981"/>
+      <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
+      <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
+    </svg>
+    <span>MC 原版一键开服器 v1.0</span>
+  </div>
+  <div class="tb-controls">
+    <button class="tb-btn" title="最小化" onclick="api().win_minimize()">
+      <svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4"><line x1="1" y1="6" x2="11" y2="6"/></svg>
+    </button>
+    <button class="tb-btn" title="最大化 / 还原" onclick="api().win_toggle_maximize()">
+      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="9" height="9" rx="1"/></svg>
+    </button>
+    <button class="tb-btn tb-close" title="关闭" onclick="api().win_close()">
+      <svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+    </button>
+  </div>
+</div>
+<div class="app">
+  <!-- 左侧导航 -->
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg">
+        <rect width="36" height="36" fill="#5b3a29"/>
+        <rect width="36" height="12" fill="#10b981"/>
+        <rect x="4" y="12" width="7" height="5" fill="#10b981"/>
+        <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
+        <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
+        <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
+        <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
+        <rect x="12" y="22" width="5" height="4" fill="#3f271b" opacity="0.6"/>
+        <rect x="24" y="27" width="6" height="4" fill="#3f271b" opacity="0.6"/>
+      </svg>
+      <div>
+        <div class="brand-title">MC 一键开服器</div>
+        <div class="brand-sub">v1.0 完整版</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-btn active" data-page="console" onclick="switchPage('console')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        控制台
+        <span class="nav-badge" id="navRunBadge" style="display:none">0</span>
+      </button>
+      <button class="nav-btn" data-page="client" onclick="switchPage('client')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        启动游戏
+      </button>
+      <button class="nav-btn" data-page="saves" onclick="switchPage('saves')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+        存档管理
+      </button>
+      <button class="nav-btn" data-page="network" onclick="switchPage('network')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        联机设置
+      </button>
+      <button class="nav-btn" data-page="settings" onclick="switchPage('settings')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        设置与工具
+      </button>
+    </nav>
+
+    <div class="side-footer">
+      <div class="theme-switch" title="一键切换界面配色">
+        <button class="theme-opt active" id="themeBtnLight" onclick="setTheme('light')"><span class="theme-swatch swatch-light"></span>极简白</button>
+        <button class="theme-opt" id="themeBtnDark" onclick="setTheme('dark')"><span class="theme-swatch swatch-dark"></span>深空黑</button>
+      </div>
+      <div class="side-stat">
+        <span class="dot" id="sideRunDot"></span>
+        <span id="sideRunText">当前无运行中服务器</span>
+      </div>
+      <button class="btn btn-danger btn-sm" id="stopAllBtn" style="width:100%;margin-top:8px;display:none" onclick="stopAll()">全部安全关服</button>
+    </div>
+  </aside>
+
+  <!-- 主区域 -->
+  <main class="main">
+    <!-- ========== 页签 1：控制台 ========== -->
+    <section class="page active" id="page-console">
+      <div class="page-header">
+        <div>
+          <div class="page-title">服务器控制台</div>
+          <div class="page-desc" id="consoleSub">选择或新建存档后，一键自动测速下载并启动原版服务器</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select class="select" id="quickSaveSelect" style="width:230px" onchange="onQuickSelectSave(this.value)"></select>
+          <button class="btn btn-blue" onclick="openNewModal()">+ 新建存档</button>
+        </div>
+      </div>
+
+      <!-- 4 张仪表盘状态卡 -->
+      <div class="stats-grid">
+        <div class="card stat-card">
+          <div class="stat-label"><span class="dot" id="stRunDot"></span>运行状态</div>
+          <div class="stat-val" id="stRunVal">未运行</div>
+          <div class="stat-sub" id="stRunSub">等待启动</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label"><span class="dot" id="stVpnDot"></span>Radmin 联机地址</div>
+          <div class="stat-val mono" id="stAddrVal">检测中...</div>
+          <div class="stat-action">
+            <button class="btn btn-sm btn-blue" onclick="copyCurrentAddr()">复制地址</button>
+            <button class="btn btn-sm" onclick="refreshNet()">刷新</button>
+          </div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label"><span class="dot" id="stFwDot"></span>Windows 防火墙</div>
+          <div class="stat-val" id="stFwVal">检测中...</div>
+          <div class="stat-action">
+            <button class="btn btn-sm btn-blue" onclick="allowFw()">一键放行</button>
+          </div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label">在线玩家 & OP</div>
+          <div style="display:flex;gap:6px">
+            <select class="select" id="opPlayerSelect" style="padding:4px 8px;font-size:12px"></select>
+            <button class="btn btn-sm" onclick="refreshPlayers()">刷新</button>
+          </div>
+          <div class="stat-action">
+            <button class="btn btn-sm btn-amber" onclick="doOp(true)">设为 OP</button>
+            <button class="btn btn-sm btn-danger" onclick="doOp(false)">取消 OP</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 主操作条 -->
+      <div class="action-bar">
+        <button class="btn btn-primary btn-lg" id="btnStart" onclick="startActive()">
+          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          一键启动服务器
+        </button>
+        <button class="btn btn-danger-solid btn-lg" id="btnStop" onclick="stopActive()" disabled>
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          安全关服 (stop)
+        </button>
+        <div class="action-right">
+          <button class="btn" onclick="backupActive()">备份存档</button>
+          <button class="btn" onclick="openDirActive()">打开目录</button>
+          <button class="btn" onclick="exportReport()">导出排错报告</button>
+        </div>
+      </div>
+
+      <!-- 进度条 -->
+      <div class="progress-wrap">
+        <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>
+        <div class="progress-text" id="progText">就绪</div>
+      </div>
+
+      <!-- 彩色终端 + 毛玻璃补全浮窗 -->
+      <div class="console-card">
+        <div class="console-head">
+          <div style="display:flex;align-items:center">
+            <div class="console-dots"><span></span><span></span><span></span></div>
+            <span style="font-weight:600">实时控制台日志</span>
+            <span style="color:var(--muted);margin-left:10px">绿=成功 · 蓝=提示/测速 · 黄=警告 · 红=错误 · 紫=指令</span>
+          </div>
+          <button class="btn btn-sm" onclick="clearConsoleView()">清屏</button>
+        </div>
+        <div class="console-body" id="consoleBody"></div>
+
+        <div class="cmd-popup" id="cmdPopup"></div>
+
+        <div class="console-foot">
+          <div class="cmd-hint" id="cmdHint">输入 / 或字母可弹出中文指令说明，点击直填或按 Tab 补全，↑/↓ 翻历史</div>
+          <div class="cmd-row">
+            <span class="cmd-prompt">&gt;</span>
+            <input type="text" class="cmd-input" id="cmdInput" placeholder="输入 MC 指令（支持 / 开头，例如 /gamemode creative 或 /time set day）" autocomplete="off" />
+            <button class="btn btn-blue" style="padding:8px 18px;font-weight:700" onclick="sendCmd()">发送</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== 页签 2：存档管理 ========== -->
+    <section class="page" id="page-saves">
+      <div class="page-header">
+        <div>
+          <div class="page-title">存档管理</div>
+          <div class="page-desc">同一窗口管理并同时多开多个服务器存档，配置自动保存</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-blue" onclick="openScanModal()">自动扫描存档/核心</button>
+          <button class="btn" onclick="importWorldSave()">导入本地存档</button>
+          <button class="btn btn-primary" onclick="openNewModal()">+ 新建存档</button>
+        </div>
+      </div>
+      <div class="page-scroll">
+        <div class="save-grid" id="saveGrid"></div>
+      </div>
+    </section>
+
+    <!-- ========== 页签 3：联机设置 ========== -->
+    <section class="page" id="page-network">
+      <div class="page-header">
+        <div>
+          <div class="page-title">Radmin VPN 联机与防火墙</div>
+          <div class="page-desc">免费零服务器成本，和异地朋友点对点稳定直连</div>
+        </div>
+        <button class="btn" onclick="refreshNet()">重新检测状态</button>
+      </div>
+      <div class="page-scroll">
+        <div class="two-col">
+          <div class="card">
+            <div style="display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700">
+              <span class="dot" id="netVpnDot"></span>
+              <span id="netVpnTitle">正在检测 Radmin VPN ...</span>
+            </div>
+            <div class="big-addr-box">
+              <span class="big-addr" id="netAddrBig">--</span>
+              <button class="btn btn-primary" onclick="copyCurrentAddr()">一键复制</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+              <button class="btn btn-blue" onclick="allowFw()">一键放行防火墙</button>
+              <button class="btn" onclick="openRadmin()">安装 / 打开 Radmin VPN</button>
+            </div>
+            <div style="font-size:12px;color:var(--dim);margin-top:12px" id="netFwDetail">防火墙状态检测中...</div>
+          </div>
+
+          <div class="card">
+            <div style="font-size:15px;font-weight:700;margin-bottom:4px">3 步异地联机指引</div>
+            <div class="step-list">
+              <div class="step-item"><div class="step-num">1</div><div>房主和朋友都安装并打开 <b>Radmin VPN</b>（点左侧按钮可直接启动同目录安装包）。</div></div>
+              <div class="step-item"><div class="step-num">2</div><div>房主点 <b>网络 → 创建网络</b> 设房间名和密码；朋友点 <b>网络 → 加入网络</b> 进同一房间。</div></div>
+              <div class="step-item"><div class="step-num">3</div><div>点下方「打包复制给朋友」，朋友打开同一个软件粘贴口令即可直连！</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:14px">
+          <!-- 一键联机体检（全宽清爽布局） -->
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div style="font-size:15px;font-weight:700">一键联机体检</div>
+              <button class="btn btn-blue btn-sm" onclick="runDiagnose()">开始体检</button>
+            </div>
+            <div id="diagResults" style="display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--dim)">
+              点击「开始体检」，自动检查 Radmin VPN、防火墙放行与服务器端口是否畅通。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== 页签：内置启动游戏（原版离线） ========== -->
+    <section class="page" id="page-client">
+      <div class="page-header">
+        <div>
+          <div class="page-title">启动游戏（原版离线）</div>
+          <div class="page-desc">无需另外打开 HMCL，输入角色名即可一键下载并直连当前服务器</div>
+        </div>
+        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+          <button class="btn btn-sm btn-blue" onclick="copyInviteCode()">复制口令给朋友</button>
+          <button class="btn btn-sm" onclick="pasteInviteCode()">粘贴口令自动填</button>
+          <button class="btn btn-sm" onclick="syncClientWithServer()">同步开服版本</button>
+          <button class="btn btn-sm" onclick="openClientDir()">游戏目录</button>
+        </div>
+      </div>
+
+      <div class="page-scroll" style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="display:grid;grid-template-columns:1fr 1fr 120px;gap:12px;align-items:end">
+            <div>
+              <label style="font-size:12px;color:var(--dim);display:block;margin-bottom:5px">离线角色名（3~16位英文/数字/下划线）</label>
+              <input class="input" id="clUser" maxlength="16" placeholder="必填：3~16位英文/数字/下划线，如 Alex01" />
+            </div>
+            <div>
+              <label style="font-size:12px;color:var(--dim);display:block;margin-bottom:5px">MC 原版版本号（自动拉取镜像）</label>
+              <select class="select mono" id="clVer">
+                <option value="26.4.1">26.4.1</option>
+                <option value="1.21.11">1.21.11</option>
+                <option value="1.21.4">1.21.4</option>
+                <option value="1.21.1">1.21.1</option>
+                <option value="1.20.4">1.20.4</option>
+                <option value="1.20.1" selected>1.20.1</option>
+                <option value="1.19.4">1.19.4</option>
+                <option value="1.18.2">1.18.2</option>
+                <option value="1.16.5">1.16.5</option>
+                <option value="1.12.2">1.12.2</option>
+                <option value="1.8.9">1.8.9</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size:12px;color:var(--dim);display:block;margin-bottom:5px">分配内存</label>
+              <select class="select" id="clMem">
+                <option value="0" selected id="clMemAutoOpt">自动分配</option>
+                <option value="2">2 GB</option>
+                <option value="4">4 GB</option>
+                <option value="6">6 GB</option>
+                <option value="8">8 GB</option>
+                <option value="12">12 GB</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);flex-wrap:wrap">
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);cursor:pointer">
+              <input type="checkbox" id="clAutoJoin" checked style="width:15px;height:15px;accent-color:var(--emerald)" />
+              <span>启动后自动直连服务器：</span>
+              <input class="input mono" id="clJoinAddr" style="width:190px;padding:6px 10px" placeholder="127.0.0.1:25565" />
+            </label>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-primary" id="clLaunchBtn" style="padding:10px 22px;font-size:13.5px" onclick="launchClient()">▶ 一键下载并启动游戏</button>
+              <button class="btn btn-danger" id="clStopBtn" style="display:none" onclick="stopClient()">关闭游戏</button>
+            </div>
+          </div>
+
+          <div style="margin-top:14px">
+            <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--dim);margin-bottom:6px">
+              <span id="clProgText">就绪</span>
+              <span class="mono" id="clProgPct">0%</span>
+            </div>
+            <div style="height:7px;background:rgba(148,163,184,0.18);border-radius:99px;overflow:hidden">
+              <div id="clProgBar" style="height:100%;width:0%;background:var(--emerald);border-radius:99px;transition:width 0.25s"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:10px">
+            <div style="font-size:13.5px;font-weight:700">已安装的原版客户端（自动检测）</div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-size:11.5px;color:var(--muted)" id="clDirHint"></span>
+              <button class="btn btn-sm" onclick="pollClientState()">重新检测</button>
+            </div>
+          </div>
+          <div id="clInstalledWrap" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+        </div>
+
+        <div class="card" style="flex:1;min-height:170px;display:flex;flex-direction:column;gap:8px">
+          <div style="font-size:13.5px;font-weight:700">客户端启动日志</div>
+          <div class="console-box" id="clConsoleBox" style="flex:1;min-height:130px;max-height:220px;overflow-y:auto;padding:10px 12px;border-radius:10px;font-family:var(--mono);font-size:12px;line-height:1.55"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== 页签 4：设置与工具 ========== -->
+    <section class="page" id="page-settings">
+      <div class="page-header">
+        <div>
+          <div class="page-title">设置与工具</div>
+          <div class="page-desc">管理数据存放位置、本机 Java 环境、手动兜底核心与排错导出</div>
+        </div>
+      </div>
+      <div class="page-scroll" style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="font-size:14.5px;font-weight:700;margin-bottom:8px">版本下载源</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" id="srcBtnAuto" onclick="setDownloadSource('auto')">自动推荐（最低延迟 + 并发加速）</button>
+            <button class="btn" id="srcBtnMirror" onclick="setDownloadSource('mirror')">仅国内镜像（BMCLAPI）</button>
+            <button class="btn" id="srcBtnOfficial" onclick="setDownloadSource('official')">仅官方源（Mojang）</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:8px">自动模式并发测延迟并选用最快源（已移除证书失效的 FastMCMirror），服务端核心与客户端资源均启用 32 线程并发加速。</div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:14.5px;font-weight:700;margin-bottom:10px">存档与核心数据存放位置</div>
+          <div style="display:flex;gap:8px">
+            <input class="input mono" id="cfgServerRoot" readonly />
+            <button class="btn btn-blue" onclick="changeDataDir()">更换位置</button>
+            <button class="btn" onclick="openDirActive()">打开文件夹</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:8px">存档和自动下载的便携 Java 都会统一放在这里，不会弄乱桌面。</div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:14.5px;font-weight:700;margin-bottom:10px">手动兜底（网络异常时使用）</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" onclick="pickJar()">选择本地 server.jar</button>
+            <button class="btn" onclick="pickJava()">选择本地 java.exe</button>
+            <button class="btn btn-blue" onclick="openScanModal()">自动扫描电脑存档/核心</button>
+            <button class="btn btn-danger" onclick="clearCustom()">清除手动指定</button>
+          </div>
+          <div style="font-size:12px;color:var(--dim);margin-top:9px" id="customPathText">当前使用自动测速下载与自动匹配 Java</div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div style="font-size:14.5px;font-weight:700">本机与便携 Java 环境</div>
+            <button class="btn btn-sm" onclick="loadJavas()">重新扫描</button>
+          </div>
+          <div class="java-list" id="javaList"></div>
+        </div>
+
+        <div class="card" style="display:flex;align-items:center;justify-content:space-between">
+          <div>
+            <div style="font-size:14.5px;font-weight:700">一键导出排错报告</div>
+            <div style="font-size:12px;color:var(--dim);margin-top:3px">将环境、网络、Java 与运行日志生成 txt 到桌面，方便快速排查问题</div>
+          </div>
+          <button class="btn btn-primary" onclick="exportReport()">导出排错报告</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 新建存档 Modal -->
+<div class="modal-mask" id="newModal">
+  <div class="modal">
+    <div class="modal-title">新建服务器存档</div>
+    <div class="field">
+      <label>存档名称</label>
+      <input class="input" id="nmName" placeholder="例如：和室友生存" />
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label>MC 原版版本</label>
+        <select class="select" id="nmVersion"></select>
+      </div>
+      <div class="field">
+        <label>分配内存 (GB)</label>
+        <select class="select" id="nmMem">
+          <option value="2">2 GB</option>
+          <option value="4" selected>4 GB</option>
+          <option value="6">6 GB</option>
+          <option value="8">8 GB</option>
+          <option value="12">12 GB</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label>端口（自动避开占用）</label>
+        <input class="input mono" id="nmPort" type="number" value="25565" />
+      </div>
+      <div class="field" style="justify-content:flex-end">
+        <label class="toggle-row" style="cursor:pointer">
+          <span>显示快照版</span>
+          <span class="switch"><input type="checkbox" id="nmSnap" onchange="reloadNewModalVersions()" /><span class="slider"></span></span>
+        </label>
+      </div>
+    </div>
+    <label class="toggle-row" style="cursor:pointer">
+      <span>允许离线玩家进服（关闭正版验证）</span>
+      <span class="switch"><input type="checkbox" id="nmOffline" checked /><span class="slider"></span></span>
+    </label>
+    <label class="toggle-row" style="cursor:pointer">
+      <span>同意 Minecraft EULA 协议</span>
+      <span class="switch"><input type="checkbox" id="nmEula" checked /><span class="slider"></span></span>
+    </label>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('newModal')">取消</button>
+      <button class="btn btn-blue" onclick="submitNewServer(false)">仅创建</button>
+      <button class="btn btn-primary" onclick="submitNewServer(true)">创建并一键启动</button>
+    </div>
+  </div>
+</div>
+
+<!-- 首次欢迎 · 用户服务协议与存放位置（借鉴 MineDeck 极简设计） -->
+<div class="modal-mask" id="setupModal" style="backdrop-filter:blur(10px)">
+  <div class="modal" style="width:650px;max-width:94vw;padding:28px 30px;gap:16px">
+    <div style="display:flex;align-items:center;gap:14px;justify-content:center">
+      <svg width="42" height="42" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg" style="border-radius:10px;box-shadow:0 6px 18px rgba(16,185,129,0.28);flex-shrink:0">
+        <rect width="36" height="36" fill="#5b3a29"/>
+        <rect width="36" height="12" fill="#10b981"/>
+        <rect x="4" y="12" width="7" height="5" fill="#10b981"/>
+        <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
+        <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
+        <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
+        <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
+      </svg>
+      <div>
+        <div style="font-size:20px;font-weight:800;letter-spacing:0.2px">欢迎使用 MC 原版一键开服器</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:2px">Minecraft 原版开服与联机辅助工具</div>
+      </div>
+    </div>
+
+    <div style="background:var(--inset);border:1px solid var(--border);border-radius:12px;padding:16px 18px;font-size:12.5px;line-height:1.68;color:var(--dim);max-height:300px;overflow-y:auto">
+      <div style="font-size:13.5px;font-weight:700;color:var(--text);margin-bottom:8px">用户服务协议与免责声明</div>
+      <p style="margin-bottom:8px">在开始使用本软件前，请阅读并确认以下说明。<b>您点击同意并开始使用，即视为已充分理解并接受全部内容。</b></p>
+      <p style="margin-bottom:8px"><b>1. 非官方声明：</b>本软件为独立辅助工具，与 Mojang Studios、Microsoft 及网易公司均无任何隶属、合作、赞助或授权关系。<span style="font-style:italic">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</span> “Minecraft”及相关商标归各自权利人所有。</p>
+      <p style="margin-bottom:8px"><b>2. 工具性质与隐私：</b>本软件仅协助从公开官方或镜像渠道在本地下载与管理原版服务端及运行环境，<b>不修改游戏本体，不收集账号密码</b>。随包提供的 Radmin VPN、HMCL 与 Java 安装包均为官方原版免费软件，未作任何修改。</p>
+      <p><b>3. 协议遵守：</b>使用本软件开服与联机时，请遵守 Minecraft 最终用户许可协议（EULA）及相关法律法规；拥有微软正版账号的用户建议使用 HMCL 进行正版登录。</p>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:7px">
+      <div style="font-size:12px;font-weight:600;color:var(--dim)">存档与运行环境存放文件夹（统一整理，不会弄乱桌面）</div>
+      <div style="display:flex;gap:8px">
+        <input class="input mono" id="setupDirInput" />
+        <button class="btn" onclick="browseSetupDir()">更改位置</button>
+      </div>
+      <div id="setupLocWarn" style="display:none;font-size:12px;color:#d97706;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.28);border-radius:8px;padding:7px 10px"></div>
+    </div>
+
+    <label class="toggle-row" style="cursor:pointer;background:var(--inset);border:1px solid var(--border);border-radius:10px;padding:10px 13px">
+      <span style="display:flex;align-items:center;gap:10px;font-size:12.5px">
+        <span class="switch"><input type="checkbox" id="setupAgreeCheck" onchange="toggleSetupAgreeBtn()" /><span class="slider"></span></span>
+        <span>我已阅读并同意上述《用户服务协议与免责声明》及 <b style="color:var(--emerald)">Minecraft EULA</b></span>
+      </span>
+    </label>
+
+    <div class="modal-foot" style="justify-content:space-between;margin-top:2px">
+      <button class="btn" onclick="api().win_close()">不同意并退出</button>
+      <button class="btn btn-primary" id="setupConfirmBtn" disabled style="opacity:0.5;cursor:not-allowed;padding:9px 22px" onclick="confirmSetup()">同意并开始使用</button>
+    </div>
+  </div>
+</div>
+
+<!-- 自动扫描结果 Modal -->
+<div class="modal-mask" id="scanModal">
+  <div class="modal" style="width:580px">
+    <div class="modal-title">自动扫描电脑上的存档与核心</div>
+    <div class="modal-desc" id="scanSummary">正在扫描常见目录（桌面、下载、文档、D盘浅层）...</div>
+    <div id="scanResults" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('scanModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 删除确认 Modal -->
+<div class="modal-mask" id="delModal">
+  <div class="modal" style="width:420px">
+    <div class="modal-title" style="color:#fca5a5">确认永久删除存档？</div>
+    <div class="modal-desc" id="delDesc">删除后无法恢复。</div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('delModal')">取消</button>
+      <button class="btn btn-danger-solid" onclick="confirmDelete()">确认删除</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script>
+let INIT = {};
+let STATE = null;
+let lastActiveKey = null;
+let logCursor = 0;
+let pendingDeleteKey = "";
+let pendingDeleteType = "server"; // "server" | "client"
+let cmdHistory = [];
+let cmdHistIdx = 0;
+let tabMatches = [];
+let tabIdx = 0;
+let tabPrefix = null;
+
+const api = () => window.pywebview.api;
+
+function toast(msg, type = "ok") {
+  const w = document.getElementById("toastWrap");
+  const el = document.createElement("div");
+  el.className = "toast" + (type === "err" ? " err" : type === "warn" ? " warn" : "");
+  el.textContent = msg;
+  w.appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "0.25s"; setTimeout(() => el.remove(), 260); }, 2800);
+}
+
+function switchPage(id) {
+  document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+  document.getElementById("page-" + id).classList.add("active");
+  document.querySelector(`.nav-btn[data-page="${id}"]`).classList.add("active");
+  hidePopup();
+  if (id === "settings") loadJavas();
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove("show"); }
+
+function esc(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+function setTheme(name) {
+  const mode = name === "dark" ? "dark" : "light";
+  if (mode === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+  }
+  const bl = document.getElementById("themeBtnLight");
+  const bd = document.getElementById("themeBtnDark");
+  if (bl) bl.classList.toggle("active", mode === "light");
+  if (bd) bd.classList.toggle("active", mode === "dark");
+  try { localStorage.setItem("mc_launcher_theme", mode); } catch (e) {}
+}
+
+function hideBootLoader() {
+  const el = document.getElementById("bootLoader");
+  if (!el || el.classList.contains("hide")) return;
+  el.classList.add("hide");
+  setTimeout(() => { el.style.display = "none"; }, 300);
+}
+
+async function boot() {
+  try {
+    setTheme(localStorage.getItem("mc_launcher_theme") || "light");
+  } catch (e) { setTheme("light"); }
+  try {
+    INIT = await api().get_init_data();
+    if (INIT.client_username) document.getElementById("clUser").value = INIT.client_username;
+    if (INIT.client_mem_auto_gb) {
+      const autoOpt = document.getElementById("clMemAutoOpt");
+      if (autoOpt) autoOpt.textContent = `自动 (${INIT.client_mem_auto_gb}G)`;
+    }
+    document.getElementById("clMem").value = String(INIT.client_mem_gb || 0);
+    if (INIT.client_version) setSelectValueEnsure("clVer", INIT.client_version);
+    if (typeof INIT.client_auto_join === "boolean") document.getElementById("clAutoJoin").checked = INIT.client_auto_join;
+    updateDownloadSourceUI(INIT.download_source || "auto");
+    if (INIT.needs_setup) {
+      document.getElementById("setupDirInput").value = INIT.data_dir;
+      const warnEl = document.getElementById("setupLocWarn");
+      if (warnEl) {
+        if (INIT.location_warn) {
+          warnEl.textContent = "提醒：" + INIT.location_warn;
+          warnEl.style.display = "block";
+        } else {
+          warnEl.style.display = "none";
+        }
+      }
+      document.getElementById("setupAgreeCheck").checked = false;
+      toggleSetupAgreeBtn();
+      document.getElementById("setupModal").classList.add("show");
+    }
+    setupCommandInput();
+    await pollState();
+    await pollClientState();
+  } finally {
+    hideBootLoader();
+    try { api().notify_ui_ready(); } catch (e) {}
+  }
+  setInterval(pollState, 320);
+  setInterval(pollClientState, 500);
+}
+
+let clLogCursor = 0;
+let clVersionsLoaded = false;
+async function ensureClientVersions() {
+  if (clVersionsLoaded) return;
+  try {
+    const list = await api().get_versions(false);
+    if (Array.isArray(list) && list.length > 0) {
+      const sel = document.getElementById("clVer");
+      const keep = sel.value || (INIT && INIT.client_version) || "1.20.1";
+      const ids = list.map(x => (typeof x === "string" ? x : (x.id || ""))).filter(Boolean);
+      if (ids.length) {
+        if (!ids.includes(keep)) ids.unshift(keep);
+        sel.innerHTML = ids.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+        sel.value = keep;
+        clVersionsLoaded = true;
+      }
+    }
+  } catch (e) {}
+}
+
+function setSelectValueEnsure(selId, val) {
+  const sel = document.getElementById(selId);
+  if (!sel || !val) return;
+  const exists = Array.from(sel.options).some(o => o.value === val);
+  if (!exists) {
+    const opt = document.createElement("option");
+    opt.value = val; opt.textContent = val;
+    sel.insertBefore(opt, sel.firstChild);
+  }
+  sel.value = val;
+}
+
+function updateDownloadSourceUI(mode) {
+  const m = mode || "auto";
+  const map = { auto: "srcBtnAuto", mirror: "srcBtnMirror", official: "srcBtnOfficial" };
+  Object.entries(map).forEach(([k, id]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = "btn" + (k === m ? " btn-primary" : "");
+  });
+}
+
+async function setDownloadSource(mode) {
+  const r = await api().set_download_source(mode);
+  if (r && r.ok) {
+    updateDownloadSourceUI(r.mode);
+    toast("已切换下载源，正在重新拉取版本列表...");
+    api().refresh_versions();
+  }
+}
+
+async function silentCopy(text, okMsg) {
+  try {
+    const r = await api().set_clipboard(text);
+    if (r && r.ok) { toast(okMsg); return true; }
+  } catch (e) {}
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg);
+    return true;
+  } catch (e) {
+    toast("复制失败，请稍后重试", "err");
+    return false;
+  }
+}
+
+async function runDiagnose() {
+  const box = document.getElementById("diagResults");
+  box.innerHTML = `<div style="color:var(--muted)">正在检测 Radmin VPN、防火墙与端口连通性...</div>`;
+  try {
+    const r = await api().run_network_diagnose();
+    if (!r || !r.items) { box.innerHTML = `<div style="color:#ef4444">体检失败，请重试</div>`; return; }
+    box.innerHTML = r.items.map(it => {
+      const color = it.status === "ok" ? "#059669" : (it.status === "err" ? "#dc2626" : "#d97706");
+      const badge = it.status === "ok" ? "通过" : (it.status === "err" ? "异常" : "提示");
+      const bg = it.status === "ok" ? "rgba(16,185,129,0.10)" : (it.status === "err" ? "rgba(239,68,68,0.10)" : "rgba(245,158,11,0.12)");
+      return `<div style="padding:8px 10px;border-radius:9px;background:var(--inset);border:1px solid var(--border);display:flex;gap:10px;align-items:flex-start">
+        <span style="padding:2px 7px;border-radius:6px;background:${bg};color:${color};font-weight:700;font-size:11px;flex-shrink:0">${badge}</span>
+        <div>
+          <div style="font-weight:600;color:var(--text)">${esc(it.title)}</div>
+          <div style="color:var(--dim);margin-top:2px">${esc(it.detail)}</div>
+          ${it.hint ? `<div style="color:${color};margin-top:2px;font-size:11.5px">建议：${esc(it.hint)}</div>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+    toast("联机体检完成");
+  } catch (e) {
+    box.innerHTML = `<div style="color:#ef4444">体检出错：${esc(e)}</div>`;
+  }
+}
+
+async function copyInviteCode() {
+  if (!STATE) return;
+  const active = STATE.instances.find(x => x.key === STATE.active_key) || STATE.instances[0];
+  const ver = (active && active.version) ? active.version : document.getElementById("clVer").value.trim() || "1.20.1";
+  const port = (active && active.port) ? active.port : (STATE.cur_port || 25565);
+  const ip = STATE.radmin_ip || STATE.cached_radmin_ip || STATE.lan_ip || "127.0.0.1";
+  const addr = `${ip}:${port}`;
+  const text = `来联机我的 MC 服务器！打开开服器 → 点左侧【启动游戏】→ 点【粘贴口令自动填】，填你的英文名直接进：\nMCJOIN|${ver}|${addr}`;
+  await silentCopy(text, `已复制邀请口令（${ver} | ${addr}）！`);
+}
+
+async function pasteInviteCode() {
+  let text = "";
+  try {
+    const r = await api().get_clipboard();
+    if (r && r.ok) text = r.text || "";
+  } catch (e) {}
+  if (!text) {
+    try { text = await navigator.clipboard.readText(); } catch (e) {}
+  }
+  const m = String(text).match(/MCJOIN\|([^|\s]+)\|([0-9a-zA-Z.\-:]+)/);
+  if (!m) {
+    toast("剪贴板里没找到有效口令（格式：MCJOIN|版本|IP:端口）", "warn");
+    return;
+  }
+  setSelectValueEnsure("clVer", m[1].trim());
+  document.getElementById("clJoinAddr").value = m[2].trim();
+  document.getElementById("clAutoJoin").checked = true;
+  toast(`已自动填入：版本 ${m[1].trim()}，地址 ${m[2].trim()}！填好名字点启动即可`);
+}
+
+function syncClientWithServer() {
+  if (!STATE) return;
+  const active = STATE.instances.find(x => x.key === STATE.active_key) || STATE.instances[0];
+  if (active && active.version) {
+    setSelectValueEnsure("clVer", active.version);
+    document.getElementById("clJoinAddr").value = `127.0.0.1:${active.port || 25565}`;
+    toast(`已同步：${active.version}（127.0.0.1:${active.port || 25565}）`);
+  } else {
+    document.getElementById("clJoinAddr").value = `127.0.0.1:${STATE.cur_port || 25565}`;
+    toast("当前还没有存档，请先填一个版本号（如 1.20.1）", "warn");
+  }
+}
+
+async function launchClient() {
+  const version = document.getElementById("clVer").value.trim();
+  const userEl = document.getElementById("clUser");
+  const username = userEl.value.trim();
+  if (!username) {
+    userEl.focus();
+    toast("请先填写你自己的英文角色名再进游戏！", "warn");
+    return;
+  }
+  if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
+    userEl.focus();
+    toast("角色名格式不符合 MC 要求：只能用 3~16 位英文、数字或下划线（不能有中文/空格/符号）", "warn");
+    return;
+  }
+  const memRaw = document.getElementById("clMem").value;
+  const mem = memRaw === "" ? 0 : parseInt(memRaw, 10);
+  const autoJoin = document.getElementById("clAutoJoin").checked;
+  const addr = document.getElementById("clJoinAddr").value.trim();
+  const r = await api().launch_client(version, username, mem, addr, autoJoin);
+  if (!r.ok) toast(r.error || "启动失败", "err");
+  else toast("已开始准备并启动游戏！");
+}
+
+async function stopClient() {
+  const r = await api().stop_client();
+  if (!r.ok) toast(r.error || "关闭失败", "warn");
+  else toast("已关闭游戏");
+}
+
+function deleteClientVer(id, actual, mismatch) {
+  const tip = mismatch ? `（里面实际装的是 ${actual}）` : "";
+  pendingDeleteKey = id;
+  pendingDeleteType = "client";
+  document.getElementById("delDesc").textContent = `确定要永久删除本地客户端版本「${id}」${tip}吗？删除后如需再玩可重新一键下载。`;
+  document.getElementById("delModal").classList.add("show");
+}
+
+async function openClientDir() {
+  const r = await api().open_client_dir();
+  if (!r.ok) toast(r.error || "打开失败", "err");
+}
+
+async function pollClientState() {
+  try {
+    if (!clVersionsLoaded && STATE && STATE.versions_count > 0) {
+      ensureClientVersions();
+    }
+    const cs = await api().get_client_state(clLogCursor);
+    const verEl = document.getElementById("clVer");
+    const addrEl = document.getElementById("clJoinAddr");
+    if (verEl && !verEl.value && STATE && STATE.instances.length) {
+      const a = STATE.instances.find(x => x.key === STATE.active_key) || STATE.instances[0];
+      if (a && a.version) verEl.value = a.version;
+    }
+    if (addrEl && !addrEl.value && STATE) {
+      addrEl.value = `127.0.0.1:${STATE.cur_port || 25565}`;
+    }
+
+    document.getElementById("clProgText").textContent = cs.progress_text || "就绪";
+    document.getElementById("clProgPct").textContent = `${Math.round(cs.progress_pct || 0)}%`;
+    document.getElementById("clProgBar").style.width = `${cs.progress_pct || 0}%`;
+    document.getElementById("clDirHint").textContent = cs.mc_dir || "";
+
+    const btn = document.getElementById("clLaunchBtn");
+    const stopBtn = document.getElementById("clStopBtn");
+    btn.disabled = !!(cs.busy || cs.running);
+    btn.textContent = cs.busy ? "正在准备 / 下载…" : (cs.running ? "游戏运行中" : "▶ 一键下载并启动游戏");
+    stopBtn.style.display = cs.running ? "inline-flex" : "none";
+
+    const wrap = document.getElementById("clInstalledWrap");
+    const details = cs.installed_details || [];
+    if (details.length) {
+      wrap.innerHTML = details.map(item => {
+        const label = item.mismatch ? `${esc(item.id)}（实际 ${esc(item.actual)}）` : esc(item.id);
+        const badgeStyle = item.mismatch
+          ? "border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#b45309;"
+          : "";
+        return `<div style="display:inline-flex;align-items:center;gap:4px;padding:4px 6px 4px 10px;border-radius:9px;border:1px solid var(--border-hi);background:var(--inset);${badgeStyle}">
+          <span class="mono" style="font-size:12.5px;font-weight:600;cursor:pointer" title="点击选用此版本" onclick="setSelectValueEnsure('clVer','${esc(item.id)}')">${label}</span>
+          <button class="btn btn-sm btn-danger" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="deleteClientVer('${esc(item.id)}','${esc(item.actual)}',${item.mismatch ? 'true' : 'false'})">删除</button>
+        </div>`;
+      }).join("");
+    } else if (cs.installed_versions && cs.installed_versions.length) {
+      wrap.innerHTML = cs.installed_versions.map(v =>
+        `<button class="btn btn-sm" onclick="setSelectValueEnsure('clVer','${esc(v)}')">${esc(v)}</button>`
+      ).join("");
+    } else {
+      wrap.innerHTML = `<span style="font-size:12px;color:var(--muted)">暂未安装本地原版客户端，点上方按钮会自动下载。</span>`;
+    }
+
+    if (cs.logs && cs.logs.length) {
+      const box = document.getElementById("clConsoleBox");
+      for (const item of cs.logs) {
+        const div = document.createElement("div");
+        div.className = "log-" + (item.l || "normal");
+        div.textContent = item.t;
+        box.appendChild(div);
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+    clLogCursor = cs.log_total || 0;
+  } catch (e) {}
+}
+
+async function pollState() {
+  try {
+    const s = await api().get_state(logCursor);
+    const activeChanged = s.active_key !== lastActiveKey;
+    if (activeChanged) {
+      lastActiveKey = s.active_key;
+      logCursor = 0;
+      const full = await api().get_state(0);
+      renderState(full, true);
+      return;
+    }
+    renderState(s, false);
+  } catch (e) {}
+}
+
+function renderState(s, resetLogs) {
+  STATE = s;
+  // 侧边栏运行计数
+  const rc = s.running_keys.length;
+  const badge = document.getElementById("navRunBadge");
+  const sdot = document.getElementById("sideRunDot");
+  const stxt = document.getElementById("sideRunText");
+  const stopAllBtn = document.getElementById("stopAllBtn");
+  if (rc > 0) {
+    badge.style.display = "inline-block"; badge.textContent = rc;
+    sdot.className = "dot green"; stxt.textContent = `正在运行 ${rc} 个服务器`;
+    stopAllBtn.style.display = "inline-flex";
+  } else {
+    badge.style.display = "none";
+    sdot.className = "dot"; stxt.textContent = "当前无运行中服务器";
+    stopAllBtn.style.display = "none";
+  }
+
+  // 快速存档下拉
+  const qsel = document.getElementById("quickSaveSelect");
+  const optsHtml = s.instances.length
+    ? s.instances.map(i => `<option value="${esc(i.key)}" ${i.key === s.active_key ? "selected" : ""}>${i.running ? "● " : ""}${esc(i.name)} (${esc(i.version || "自定义")} :${i.port})</option>`).join("")
+    : `<option value="">暂无存档，点击右侧新建</option>`;
+  if (qsel.dataset.hash !== optsHtml) { qsel.innerHTML = optsHtml; qsel.dataset.hash = optsHtml; }
+
+  // 仪表盘状态卡片
+  const runDot = document.getElementById("stRunDot");
+  const runVal = document.getElementById("stRunVal");
+  const runSub = document.getElementById("stRunSub");
+  const activeMeta = s.instances.find(x => x.key === s.active_key);
+  if (s.active_running) {
+    runDot.className = "dot green"; runVal.textContent = "运行中";
+    runSub.textContent = `${activeMeta?.name || s.active_key} · ${activeMeta?.version || ""}`;
+  } else if (s.active_busy) {
+    runDot.className = "dot amber"; runVal.textContent = "部署中";
+    runSub.textContent = s.progress_text;
+  } else {
+    runDot.className = "dot"; runVal.textContent = "未运行";
+    runSub.textContent = activeMeta ? `${activeMeta.name} · 端口 ${activeMeta.port}` : "请新建或选择存档";
+  }
+  document.getElementById("btnStart").disabled = s.active_running || s.active_busy;
+  document.getElementById("btnStop").disabled = !s.active_running;
+
+  // Radmin 与地址
+  const port = s.cur_port || 25565;
+  let addr = `127.0.0.1:${port}`, vpnDotCls = "red", vpnTitle = "未检测到 Radmin VPN";
+  if (s.radmin_ip) { addr = `${s.radmin_ip}:${port}`; vpnDotCls = "green"; vpnTitle = "Radmin VPN 已运行（请确认已进房）"; }
+  else if (s.cached_radmin_ip) { addr = `${s.lan_ip || "127.0.0.1"}:${port}`; vpnDotCls = "amber"; vpnTitle = "Radmin VPN 未打开（仅检测到历史 IP）"; }
+  else if (s.lan_ip) { addr = `${s.lan_ip}:${port}`; vpnDotCls = "amber"; vpnTitle = "未检测到 Radmin（当前仅局域网）"; }
+  document.getElementById("stVpnDot").className = "dot " + vpnDotCls;
+  document.getElementById("stAddrVal").textContent = addr;
+  document.getElementById("netVpnDot").className = "dot " + vpnDotCls;
+  document.getElementById("netVpnTitle").textContent = vpnTitle;
+  document.getElementById("netAddrBig").textContent = addr;
+
+  // 防火墙
+  document.getElementById("stFwDot").className = "dot " + (s.fw_ok ? "green" : "amber");
+  document.getElementById("stFwVal").textContent = s.fw_ok ? `TCP ${port} 已放行` : `TCP ${port} 未放行`;
+  document.getElementById("netFwDetail").textContent = s.fw_ok
+    ? `Windows 防火墙已放行 TCP ${port}，朋友可以正常连接。`
+    : `Windows 防火墙尚未放行 TCP ${port}，建议点击上方「一键放行防火墙」。`;
+
+  // 在线玩家
+  const osel = document.getElementById("opPlayerSelect");
+  const pHtml = s.online_players.length
+    ? s.online_players.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("")
+    : `<option value="">暂无在线玩家</option>`;
+  if (osel.dataset.hash !== pHtml) { osel.innerHTML = pHtml; osel.dataset.hash = pHtml; }
+
+  // 进度条
+  document.getElementById("progFill").style.width = `${Math.max(0, Math.min(100, s.progress_pct))}%`;
+  document.getElementById("progText").textContent = s.progress_text || "就绪";
+
+  // 日志增量渲染
+  const body = document.getElementById("consoleBody");
+  if (resetLogs) { body.innerHTML = ""; logCursor = 0; }
+  if (s.logs && s.logs.length > 0) {
+    const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+    const frag = document.createDocumentFragment();
+    for (const item of s.logs) {
+      const div = document.createElement("div");
+      div.className = "log-line " + (item.l || "normal");
+      div.textContent = item.t;
+      frag.appendChild(div);
+    }
+    body.appendChild(frag);
+    if (atBottom || resetLogs) body.scrollTop = body.scrollHeight;
+  }
+  logCursor = s.log_total;
+
+  // 存档网格
+  const grid = document.getElementById("saveGrid");
+  const gHtml = s.instances.length ? s.instances.map(i => `
+    <div class="card save-card ${i.key === s.active_key ? "selected" : ""}">
+      <div class="save-top">
+        <div class="save-name" title="${esc(i.name)}">${esc(i.name)}</div>
+        <span class="pill ${i.running ? "run" : "off"}"><span class="dot ${i.running ? "green" : ""}"></span>${i.running ? "运行中" : "已停止"}</span>
+      </div>
+      <div class="save-meta">
+        <span class="chip">${esc(i.version || "自定义")}</span>
+        <span class="chip">${i.mem_gb} GB</span>
+        <span class="chip">:${i.port}</span>
+        <span class="chip">${i.offline_mode ? "支持离线" : "正版验证"}</span>
+      </div>
+      <div class="save-actions">
+        <button class="btn btn-sm btn-primary" onclick="enterAndStart('${esc(i.key)}')">${i.running ? "进入控制台" : "启动"}</button>
+        ${i.running ? `<button class="btn btn-sm btn-danger" onclick="stopKey('${esc(i.key)}')">关服</button>` : ""}
+        <button class="btn btn-sm" onclick="backupKey('${esc(i.key)}')">备份</button>
+        <button class="btn btn-sm" onclick="openDirKey('${esc(i.key)}')">目录</button>
+        <button class="btn btn-sm btn-danger" onclick="askDelete('${esc(i.key)}','${esc(i.name)}')">删除</button>
+      </div>
+    </div>`).join("") : `<div class="card" style="color:var(--dim)">还没有存档，点击右上角 <b>「+ 新建存档」</b> 或 <b>「自动扫描存档/核心」</b> 开始吧！</div>`;
+  if (grid.dataset.hash !== gHtml) { grid.innerHTML = gHtml; grid.dataset.hash = gHtml; }
+
+  // 设置页路径
+  document.getElementById("cfgServerRoot").value = s.server_root || "";
+  const cp = [];
+  if (s.custom_jar) cp.push("JAR: " + s.custom_jar);
+  if (s.custom_java) cp.push("Java: " + s.custom_java);
+  document.getElementById("customPathText").textContent = cp.length ? "手动指定：" + cp.join("  |  ") : "当前使用自动测速下载与自动精确匹配 Java";
+}
+
+// ---------- 交互动作 ----------
+async function onQuickSelectSave(k) { if (k) { await api().select_instance(k); logCursor = 0; lastActiveKey = null; pollState(); } }
+async function enterAndStart(k) {
+  await api().select_instance(k);
+  switchPage("console");
+  const meta = STATE.instances.find(x => x.key === k);
+  if (meta && !meta.running) {
+    const res = await api().start_server({ name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
+    if (!res.ok) toast(res.error, "warn");
+  }
+}
+async function startActive() {
+  const meta = STATE?.instances?.find(x => x.key === STATE.active_key);
+  if (!meta) return openNewModal();
+  const res = await api().start_server({ name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
+  if (!res.ok) toast(res.error, "warn");
+  else toast("已开始启动，请看下方控制台日志");
+}
+async function stopActive() { const r = await api().stop_server(""); if (r.ok) toast("正在安全保存并关服..."); else toast(r.error, "warn"); }
+async function stopKey(k) { const r = await api().stop_server(k); if (r.ok) toast("正在安全关服..."); else toast(r.error, "warn"); }
+async function stopAll() { const r = await api().stop_all_servers(); toast(`已向 ${r.count} 个服务器发送安全关服指令`); }
+async function copyCurrentAddr() {
+  const addr = (document.getElementById("stAddrVal").textContent || "").trim();
+  if (!addr || addr === "--" || addr.includes("检测中")) {
+    toast("当前还没有可复制的地址，请先刷新网络", "warn");
+    return;
+  }
+  await silentCopy(addr, "已复制地址：" + addr);
+}
+async function refreshNet() { await api().refresh_network(STATE?.cur_port || 25565); toast("正在重新检测网络与防火墙..."); }
+async function allowFw() { await api().allow_firewall(STATE?.cur_port || 25565); toast("请在系统弹窗中点击「是」授权放行", "warn"); }
+async function openRadmin() {
+  const r = await api().open_or_download_radmin();
+  toast(r.mode === "local" ? `已启动本地安装包：${r.name}` : "已打开 Radmin VPN 官网");
+}
+async function refreshPlayers() { await api().send_command("list"); toast("正在刷新在线玩家列表..."); }
+async function doOp(isAdd) {
+  const p = document.getElementById("opPlayerSelect").value;
+  if (!p) return toast("当前没有选中的在线玩家", "warn");
+  const r = await api().send_command((isAdd ? "op " : "deop ") + p);
+  if (r.ok) toast(isAdd ? `已设为 OP：${p}` : `已取消 OP：${p}`); else toast(r.error, "warn");
+}
+async function backupActive() { const r = await api().backup_world(""); toast(r.ok ? `正在备份：${r.name}` : r.error, r.ok ? "ok" : "warn"); }
+async function backupKey(k) { const r = await api().backup_world(k); toast(r.ok ? `正在备份：${r.name}` : r.error, r.ok ? "ok" : "warn"); }
+async function openDirActive() { await api().open_server_dir(""); }
+async function openDirKey(k) { await api().open_server_dir(k); }
+async function exportReport() {
+  const r = await api().export_report();
+  if (r.ok) toast("排错报告已保存到桌面并高亮选中"); else toast("导出失败：" + r.error, "err");
+}
+function clearConsoleView() { document.getElementById("consoleBody").innerHTML = ""; }
+
+// 新建存档 Modal
+async function importWorldSave() {
+  const r = await api().import_world_save("");
+  if (!r || r.cancelled) return;
+  if (!r.ok) return toast(r.error || "导入失败", "err");
+  toast(`已导入世界「${r.world_name}」` + (r.backup_name ? "（原存档已自动备份）" : ""));
+  pollState();
+}
+
+async function openNewModal() {
+  document.getElementById("nmPort").value = STATE?.suggest_port || 25565;
+  document.getElementById("nmName").value = "";
+  await reloadNewModalVersions();
+  document.getElementById("newModal").classList.add("show");
+}
+async function reloadNewModalVersions() {
+  const snap = document.getElementById("nmSnap").checked;
+  const vs = await api().get_versions(snap);
+  const sel = document.getElementById("nmVersion");
+  sel.innerHTML = vs.length
+    ? vs.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("")
+    : `<option value="">版本清单加载中，请稍候...</option>`;
+}
+async function submitNewServer(autoStart = true) {
+  const version = document.getElementById("nmVersion").value;
+  const name = document.getElementById("nmName").value.trim() || `vanilla_${version}`;
+  const mem_gb = parseInt(document.getElementById("nmMem").value, 10);
+  const port = parseInt(document.getElementById("nmPort").value, 10);
+  const offline_mode = document.getElementById("nmOffline").checked;
+  const eula = document.getElementById("nmEula").checked;
+  if (!autoStart) {
+    const r = await api().create_server_only({ name, version, mem_gb, port, offline_mode, eula });
+    if (!r.ok) return toast(r.error, "warn");
+    closeModal("newModal");
+    logCursor = 0; lastActiveKey = null;
+    await pollState();
+    toast(`已创建存档「${name}」，暂未启动`);
+    return;
+  }
+  const r = await api().start_server({ name, version, mem_gb, port, offline_mode, eula });
+  if (!r.ok) return toast(r.error, "warn");
+  closeModal("newModal");
+  switchPage("console");
+  logCursor = 0; lastActiveKey = null;
+  toast(`已创建并开始部署「${name}」`);
+}
+
+// 首次路径 Modal
+async function browseSetupDir() {
+  const d = await api().pick_folder(document.getElementById("setupDirInput").value);
+  if (d) document.getElementById("setupDirInput").value = d;
+}
+function toggleSetupAgreeBtn() {
+  const checked = !!document.getElementById("setupAgreeCheck").checked;
+  const btn = document.getElementById("setupConfirmBtn");
+  if (!btn) return;
+  btn.disabled = !checked;
+  btn.style.opacity = checked ? "1" : "0.5";
+  btn.style.cursor = checked ? "pointer" : "not-allowed";
+}
+async function confirmSetup() {
+  if (!document.getElementById("setupAgreeCheck").checked) {
+    return toast("请先勾选同意声明与 Minecraft EULA", "warn");
+  }
+  const r = await api().confirm_setup_dir(document.getElementById("setupDirInput").value);
+  if (!r.ok) return toast(r.error, "err");
+  closeModal("setupModal");
+  toast("欢迎使用！已记住你的设置");
+  pollState();
+}
+async function changeDataDir() {
+  const d = await api().pick_folder(STATE?.data_dir || "");
+  if (!d) return;
+  const r = await api().confirm_setup_dir(d);
+  if (r.ok) { toast("已更新数据存放位置"); pollState(); } else toast(r.error, "err");
+}
+
+// 本地兜底 & Java 列表
+async function pickJar() {
+  const r = await api().pick_jar();
+  if (!r.ok) return;
+  if (r.is_client_warn) toast("注意：这可能是 HMCL 客户端 jar，不是开服用的 server.jar！", "warn");
+  else toast("已选用核心：" + r.name);
+}
+async function pickJava() {
+  const r = await api().pick_java();
+  if (r.ok) toast(`已指定 Java ${r.version || "?"}`);
+}
+async function clearCustom() { await api().clear_custom_paths(); toast("已恢复自动下载与匹配"); }
+async function loadJavas() {
+  const list = await api().list_local_javas();
+  const box = document.getElementById("javaList");
+  box.innerHTML = list.length
+    ? list.map(j => `<div class="java-item"><span class="java-ver">Java ${j.version}</span><span class="selectable" style="font-family:var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis">${esc(j.path)}</span></div>`).join("")
+    : `<div style="font-size:12.5px;color:var(--muted)">暂未检测到本地 Java（开服时会自动下载对应便携版）</div>`;
+}
+
+// 自动扫描 Modal
+async function openScanModal() {
+  document.getElementById("scanModal").classList.add("show");
+  document.getElementById("scanSummary").textContent = "正在扫描常见目录（桌面、下载、文档、D盘浅层）...";
+  document.getElementById("scanResults").innerHTML = "";
+  const r = await api().scan_local_assets();
+  document.getElementById("scanSummary").textContent = `扫描完成：发现 ${r.roots.length} 个存档目录、${r.jars.length} 个 server.jar 核心`;
+  let html = "";
+  for (const root of r.roots) {
+    html += `<div class="java-item" style="justify-content:space-between"><span style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis">${esc(root)}</span><button class="btn btn-sm btn-primary" onclick="applyScanRoot('${esc(root).replace(/\\/g,'\\\\')}')">加载存档</button></div>`;
+  }
+  for (const jar of r.jars) {
+    html += `<div class="java-item" style="justify-content:space-between"><span style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis">${esc(jar)}</span><button class="btn btn-sm btn-blue" onclick="applyScanJar('${esc(jar).replace(/\\/g,'\\\\')}')">选用核心</button></div>`;
+  }
+  document.getElementById("scanResults").innerHTML = html || `<div style="color:var(--muted);font-size:12.5px">未发现已有服务端存档或 server.jar。</div>`;
+}
+async function applyScanRoot(p) { await api().apply_scanned_root(p); closeModal("scanModal"); toast("已加载扫描到的存档目录"); pollState(); }
+async function applyScanJar(p) { await api().use_scanned_jar(p); closeModal("scanModal"); toast("已选用服务端核心"); }
+
+// 删除确认
+function askDelete(k, name) {
+  pendingDeleteKey = k;
+  pendingDeleteType = "server";
+  document.getElementById("delDesc").textContent = `确定要永久删除「${name}」吗？删除后世界存档无法恢复，建议先备份。`;
+  document.getElementById("delModal").classList.add("show");
+}
+async function confirmDelete() {
+  if (!pendingDeleteKey) return;
+  const targetKey = pendingDeleteKey;
+  const targetType = pendingDeleteType;
+  pendingDeleteKey = "";
+  if (targetType === "client") {
+    const r = await api().delete_client_version(targetKey);
+    closeModal("delModal");
+    if (r && r.ok) { toast(`已删除版本：${targetKey}`); pollClientState(); }
+    else toast((r && r.error) || "删除失败", "err");
+    return;
+  }
+  const r = await api().delete_instance(targetKey);
+  closeModal("delModal");
+  if (r.ok) { toast("已删除存档"); logCursor = 0; lastActiveKey = null; pollState(); } else toast(r.error, "warn");
+}
+
+// ---------- MC 风格可点击指令补全浮窗 ----------
+function getCandidates(text) {
+  const hasSlash = text.startsWith("/");
+  const body = hasSlash ? text.slice(1) : text;
+  const slash = hasSlash ? "/" : "";
+  const parts = body.split(" ");
+  const done = body.endsWith(" ") ? parts.slice(0, -1).filter(Boolean) : parts.slice(0, -1).filter(Boolean);
+  const cur = body.endsWith(" ") ? "" : parts[parts.length - 1];
+  const low = cur.toLowerCase();
+  const prefix = slash + (done.length ? done.join(" ") + " " : "");
+  const online = STATE?.online_players || [];
+  const pPool = [...online, "@p", "@a", "@r", "@s", "@e"];
+
+  if (done.length === 0) return { prefix, matches: (INIT.commands || []).filter(c => c.toLowerCase().startsWith(low)) };
+  const c0 = done[0].toLowerCase();
+  let pool = [];
+  if (done.length === 1) {
+    if (INIT.subcommands?.[c0]) pool.push(...INIT.subcommands[c0]);
+    if ((INIT.player_cmds || []).includes(c0)) pool.push(...pPool);
+  } else {
+    const c1 = done[1].toLowerCase();
+    const k2 = `${c0}|${c1}`;
+    if (INIT.second_arg?.[k2]) pool.push(...INIT.second_arg[k2]);
+    else if (c0 === "gamemode") pool.push(...pPool);
+    else if (c0 === "gamerule") pool.push("true", "false");
+    else if (c0 === "whitelist" && (c1 === "add" || c1 === "remove")) pool.push(...online);
+    else if (c0 === "tp" || c0 === "teleport") pool.push(...pPool);
+  }
+  const uniq = [...new Set(pool)];
+  return { prefix, matches: uniq.filter(w => w.toLowerCase().startsWith(low)) };
+}
+
+function getDesc(tok, cmd0) {
+  if (tok === "clear" && cmd0 === "weather") return "晴天";
+  if (INIT.cmd_desc?.[tok]) return INIT.cmd_desc[tok];
+  if ((STATE?.online_players || []).includes(tok)) return "当前在线玩家";
+  return "";
+}
+
+function showPopup(text, prefix, matches, activeIdx = 0) {
+  const pop = document.getElementById("cmdPopup");
+  const hint = document.getElementById("cmdHint");
+  if (!matches.length) { hidePopup(); return; }
+  const cmd0 = text.replace(/^\//, "").split(" ")[0].toLowerCase();
+  const shown = matches.slice(0, 8);
+  pop.innerHTML = shown.map((m, i) => `
+    <div class="cmd-pop-row ${i === activeIdx ? "active" : ""}" data-val="${esc(m)}" data-prefix="${esc(prefix)}">
+      <span class="cmd-pop-key">${esc(m)}</span>
+      <span class="cmd-pop-desc">${esc(getDesc(m, cmd0))}</span>
+    </div>`).join("");
+  pop.querySelectorAll(".cmd-pop-row").forEach(row => {
+    row.addEventListener("mousedown", e => {
+      e.preventDefault();
+      const input = document.getElementById("cmdInput");
+      input.value = row.dataset.prefix + row.dataset.val;
+      input.focus();
+      const d = getDesc(row.dataset.val, cmd0);
+      hint.textContent = d ? `已填入：${row.dataset.val}  —  ${d}（按回车发送，或加空格继续选参数）` : `已填入：${row.dataset.val}（按回车发送）`;
+      hint.className = "cmd-hint active";
+      tabPrefix = null;
+      hidePopup();
+    });
+  });
+  pop.classList.add("show");
+  const focus = shown[activeIdx] || shown[0];
+  const d = getDesc(focus, cmd0);
+  hint.textContent = d ? `Tab 候选 ${matches.length} 项  ｜  ${focus}：${d}` : `Tab 候选 ${matches.length} 项`;
+  hint.className = "cmd-hint active";
+}
+
+function hidePopup() { document.getElementById("cmdPopup").classList.remove("show"); }
+
+function setupCommandInput() {
+  const input = document.getElementById("cmdInput");
+  const hint = document.getElementById("cmdHint");
+  input.addEventListener("input", () => {
+    tabPrefix = null;
+    const t = input.value;
+    if (!t) { hidePopup(); hint.textContent = "输入 / 或字母可弹出中文指令说明，点击直填或按 Tab 补全，↑/↓ 翻历史"; hint.className = "cmd-hint"; return; }
+    const { prefix, matches } = getCandidates(t);
+    showPopup(t, prefix, matches, 0);
+  });
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") { sendCmd(); return; }
+    if (e.key === "Escape") { hidePopup(); return; }
+    if (e.key === "ArrowUp") {
+      if (!cmdHistory.length) return;
+      e.preventDefault(); tabPrefix = null; hidePopup();
+      cmdHistIdx = Math.max(0, cmdHistIdx - 1);
+      input.value = cmdHistory[cmdHistIdx] || "";
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      if (!cmdHistory.length) return;
+      e.preventDefault(); tabPrefix = null; hidePopup();
+      cmdHistIdx = Math.min(cmdHistory.length, cmdHistIdx + 1);
+      input.value = cmdHistIdx === cmdHistory.length ? "" : cmdHistory[cmdHistIdx];
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (tabPrefix !== null && tabMatches.length) {
+        tabIdx = (tabIdx + 1) % tabMatches.length;
+        input.value = tabPrefix + tabMatches[tabIdx];
+        showPopup(input.value, tabPrefix, tabMatches, tabIdx);
+        return;
+      }
+      const { prefix, matches } = getCandidates(input.value);
+      if (!matches.length) { hidePopup(); return; }
+      tabPrefix = prefix; tabMatches = matches; tabIdx = 0;
+      input.value = prefix + matches[0];
+      showPopup(input.value, prefix, matches, 0);
+    }
+  });
+}
+
+async function sendCmd() {
+  const input = document.getElementById("cmdInput");
+  const raw = input.value.trim();
+  if (!raw) return;
+  input.value = "";
+  tabPrefix = null;
+  hidePopup();
+  if (!cmdHistory.length || cmdHistory[cmdHistory.length - 1] !== raw) cmdHistory.push(raw);
+  cmdHistIdx = cmdHistory.length;
+  const r = await api().send_command(raw);
+  if (!r.ok && r.error) toast(r.error, "warn");
+}
+
+window.addEventListener("pywebviewready", boot);
+</script>
+</body>
+</html>

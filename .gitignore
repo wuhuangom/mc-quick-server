@@ -1,0 +1,30 @@
+# Python 缓存与打包产物
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+*.zip
+发布包_*/
+
+# 私有文档与历史实验文件
+CHANGELOG.md
+mc_quick_server_v1.19_backup.py
+mc_desktop_app.py
+ui/splash.png
+
+# 运行时数据、存档与配置（切勿上传）
+.minecraft/
+servers/
+runtime/
+logs/
+*.log
+*.part
+config.json
+
+# IDE / 系统临时文件
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
