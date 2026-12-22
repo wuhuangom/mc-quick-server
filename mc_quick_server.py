@@ -92,6 +92,9 @@ MC_SUBCOMMANDS: dict[str, list[str]] = {
         "mobGriefing", "doMobSpawning", "showDeathMessages",
         "doImmediateRespawn", "fallDamage", "fireDamage", "drowningDamage",
         "doInsomnia", "playersSleepingPercentage",
+        "keep_inventory", "mob_griefing", "advance_time", "advance_weather",
+        "spawn_phantoms", "immediate_respawn", "players_sleeping_percentage",
+        "pvp", "fall_damage", "fire_damage", "drowning_damage", "spawn_mobs",
     ],
 }
 
@@ -186,6 +189,18 @@ MC_CMD_DESC: dict[str, str] = {
     "drowningDamage": "溺水伤害（true/false）",
     "doInsomnia": "生成幻翼（true/false）",
     "playersSleepingPercentage": "跳过夜晚所需睡觉玩家比例",
+    "keep_inventory": "死亡不掉落（1.21.11+/26.x，true/false）",
+    "mob_griefing": "生物破坏方块（1.21.11+/26.x，true/false）",
+    "advance_time": "昼夜更替（1.21.11+/26.x，true/false）",
+    "advance_weather": "天气变化（1.21.11+/26.x，true/false）",
+    "spawn_phantoms": "生成幻翼（1.21.11+/26.x，true/false）",
+    "immediate_respawn": "立即重生（1.21.11+/26.x，true/false）",
+    "players_sleeping_percentage": "睡觉跳过夜晚比例（1.21.11+/26.x）",
+    "pvp": "玩家互相伤害（true/false）",
+    "fall_damage": "摔落伤害（1.21.11+/26.x，true/false）",
+    "fire_damage": "火焰伤害（1.21.11+/26.x，true/false）",
+    "drowning_damage": "溺水伤害（1.21.11+/26.x，true/false）",
+    "spawn_mobs": "自然刷怪（1.21.11+/26.x，true/false）",
     "@p": "最近的玩家",
     "@a": "所有玩家",
     "@r": "随机一名玩家",
@@ -1187,16 +1202,256 @@ def add_firewall_rule_elevated(port: int) -> None:
     )
 
 
-def update_server_properties(props_path: Path, port: int, online_mode: bool) -> None:
+def is_modern_snake_gamerules(version: str) -> bool:
+    """判断版本是否使用 1.21.11+ / 26.x 的 snake_case 注册表游戏规则名"""
+    v = (version or "").strip()
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", v)
+    if not m:
+        return False
+    maj = int(m.group(1))
+    mino = int(m.group(2))
+    patch = int(m.group(3)) if m.group(3) else 0
+    if maj >= 26:
+        return True
+    if maj == 1 and (mino > 21 or (mino == 21 and patch >= 11)):
+        return True
+    return False
+
+
+GAMERULE_DEFS: list[dict] = [
+    {
+        "key": "keep_inventory",
+        "legacy": "keepInventory",
+        "modern": "keep_inventory",
+        "type": "bool",
+        "default": False,
+        "label": "死亡不掉落",
+        "desc": "死亡后保留背包与装备",
+    },
+    {
+        "key": "one_player_sleep",
+        "legacy": "playersSleepingPercentage",
+        "modern": "players_sleeping_percentage",
+        "type": "sleep_pct",
+        "default": False,
+        "label": "一人睡觉跳过黑夜",
+        "desc": "任意 1 名玩家躺床即可天亮（1.17+）",
+    },
+    {
+        "key": "pvp",
+        "legacy": None,
+        "modern": "pvp",
+        "type": "bool",
+        "default": True,
+        "label": "允许玩家互打 (PVP)",
+        "desc": "关闭后朋友之间不会误伤（26.x/1.21.11+ 热生效）",
+    },
+    {
+        "key": "mob_griefing",
+        "legacy": "mobGriefing",
+        "modern": "mob_griefing",
+        "type": "bool",
+        "default": True,
+        "label": "允许生物破坏方块",
+        "desc": "关闭可防苦力怕炸家、末影人搬方块",
+    },
+    {
+        "key": "immediate_respawn",
+        "legacy": "doImmediateRespawn",
+        "modern": "immediate_respawn",
+        "type": "bool",
+        "default": False,
+        "label": "死亡立即重生",
+        "desc": "跳过死亡界面，直接回到出生点",
+    },
+    {
+        "key": "advance_time",
+        "legacy": "doDaylightCycle",
+        "modern": "advance_time",
+        "type": "bool",
+        "default": True,
+        "label": "昼夜更替",
+        "desc": "关闭后时间静止（适合建筑/拍照）",
+    },
+    {
+        "key": "advance_weather",
+        "legacy": "doWeatherCycle",
+        "modern": "advance_weather",
+        "type": "bool",
+        "default": True,
+        "label": "天气变化",
+        "desc": "关闭后不再自动下雨或雷暴",
+    },
+    {
+        "key": "spawn_phantoms",
+        "legacy": "doInsomnia",
+        "modern": "spawn_phantoms",
+        "type": "bool",
+        "default": True,
+        "label": "生成幻翼",
+        "desc": "关闭后长期不睡觉也不会被幻翼骚扰",
+    },
+    {
+        "key": "fire_damage",
+        "legacy": "fireDamage",
+        "modern": "fire_damage",
+        "type": "bool",
+        "default": True,
+        "label": "火焰与岩浆伤害",
+        "desc": "关闭后不会受到火焰/岩浆灼烧伤害",
+    },
+    {
+        "key": "fall_damage",
+        "legacy": "fallDamage",
+        "modern": "fall_damage",
+        "type": "bool",
+        "default": True,
+        "label": "摔落伤害",
+        "desc": "关闭后从高处跳下不掉血",
+    },
+]
+
+
+def format_gamerule_command(rule_key: str, value: bool, version: str) -> str | None:
+    """按 MC 版本生成对应的 gamerule 控制台指令（不带斜杠），不支持则返回 None"""
+    rdef = next((d for d in GAMERULE_DEFS if d["key"] == rule_key), None)
+    if not rdef:
+        return None
+    modern = is_modern_snake_gamerules(version)
+    v = (version or "").strip()
+    m = re.match(r"^(\d+)\.(\d+)", v)
+    if rule_key == "one_player_sleep" and m and int(m.group(1)) == 1 and int(m.group(2)) < 17:
+        return None
+    rname = rdef["modern"] if modern else rdef["legacy"]
+    if not rname:
+        return None
+    if rdef["type"] == "sleep_pct":
+        val_str = "1" if value else "100"
+    else:
+        val_str = "true" if value else "false"
+    return f"gamerule {rname} {val_str}"
+
+
+def _encode_properties_unicode(text: str) -> str:
+    """将中文/emoji 转为 Java .properties 兼容的 \\uXXXX 转义，避免各版本乱码"""
+    cleaned = str(text or "").replace("\r", " ").replace("\n", " ").strip()
+    out: list[str] = []
+    for ch in cleaned:
+        cp = ord(ch)
+        if cp < 128:
+            out.append(ch)
+        elif cp <= 0xFFFF:
+            out.append(f"\\u{cp:04x}")
+        else:
+            cp_adj = cp - 0x10000
+            hi = 0xD800 + (cp_adj >> 10)
+            lo = 0xDC00 + (cp_adj & 0x3FF)
+            out.append(f"\\u{hi:04x}\\u{lo:04x}")
+    return "".join(out)
+
+
+def _decode_properties_unicode(raw: str) -> str:
+    """将 Java .properties 中的 \\uXXXX 转义还原为可读中文"""
+    s = str(raw or "")
+    def _repl(m: re.Match) -> str:
+        try:
+            return chr(int(m.group(1), 16))
+        except Exception:
+            return m.group(0)
+    decoded = re.sub(r"\\u([0-9a-fA-F]{4})", _repl, s)
+    try:
+        # 还原 UTF-16 代理对（如 emoji）
+        decoded = decoded.encode("utf-16", "surrogatepass").decode("utf-16")
+    except Exception:
+        pass
+    return decoded
+
+
+def read_server_properties(props_path: Path) -> dict:
+    """读取 server.properties 并返回常用可视化配置字段"""
+    raw_map: dict[str, str] = {}
+    if props_path.exists():
+        try:
+            for line in props_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                raw_map[k.strip()] = v.strip()
+        except Exception:
+            pass
+
+    def _to_int(key: str, default: int) -> int:
+        val = raw_map.get(key, "")
+        try:
+            return int(val)
+        except Exception:
+            return default
+
+    def _to_bool(key: str, default: bool) -> bool:
+        val = raw_map.get(key, "").lower()
+        if val in ("true", "1", "yes"):
+            return True
+        if val in ("false", "0", "no"):
+            return False
+        return default
+
+    pwe = _to_int("pause-when-empty-seconds", 0)
+    return {
+        "difficulty": raw_map.get("difficulty", "easy") or "easy",
+        "gamemode": raw_map.get("gamemode", "survival") or "survival",
+        "pvp": _to_bool("pvp", True),
+        "max_players": max(1, min(100, _to_int("max-players", 20))),
+        "view_distance": max(4, min(32, _to_int("view-distance", 10))),
+        "simulation_distance": max(4, min(32, _to_int("simulation-distance", 10))),
+        "allow_flight": _to_bool("allow-flight", False),
+        "spawn_protection": max(0, min(64, _to_int("spawn-protection", 16))),
+        "pause_when_empty": max(0, pwe),
+        "motd": _decode_properties_unicode(raw_map.get("motd", "A Minecraft Server")),
+    }
+
+
+def update_server_properties(
+    props_path: Path,
+    port: int,
+    online_mode: bool,
+    extra_props: dict | None = None,
+) -> None:
     lines: list[str] = []
     if props_path.exists():
         lines = props_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    kv = {
+    kv: dict[str, str] = {
         "server-port": str(port),
         "online-mode": "true" if online_mode else "false",
         "white-list": "false",
         "enforce-whitelist": "false",
     }
+    if extra_props:
+        if "difficulty" in extra_props and extra_props["difficulty"] in ("peaceful", "easy", "normal", "hard"):
+            kv["difficulty"] = str(extra_props["difficulty"])
+        if "gamemode" in extra_props and extra_props["gamemode"] in ("survival", "creative", "adventure", "spectator"):
+            kv["gamemode"] = str(extra_props["gamemode"])
+        if "pvp" in extra_props:
+            kv["pvp"] = "true" if extra_props["pvp"] else "false"
+        if "max_players" in extra_props:
+            kv["max-players"] = str(max(1, min(100, int(extra_props["max_players"]))))
+        if "view_distance" in extra_props:
+            kv["view-distance"] = str(max(4, min(32, int(extra_props["view_distance"]))))
+        if "simulation_distance" in extra_props:
+            kv["simulation-distance"] = str(max(4, min(32, int(extra_props["simulation_distance"]))))
+        if "allow_flight" in extra_props:
+            kv["allow-flight"] = "true" if extra_props["allow_flight"] else "false"
+        if "spawn_protection" in extra_props:
+            kv["spawn-protection"] = str(max(0, min(64, int(extra_props["spawn_protection"]))))
+        if "pause_when_empty" in extra_props:
+            kv["pause-when-empty-seconds"] = str(max(0, min(3600, int(extra_props["pause_when_empty"]))))
+        if "motd" in extra_props:
+            kv["motd"] = _encode_properties_unicode(str(extra_props["motd"]))
+        if "max-tick-time" in extra_props:
+            kv["max-tick-time"] = str(extra_props["max-tick-time"])
+        if "server-ip" in extra_props:
+            kv["server-ip"] = str(extra_props["server-ip"])
+
     handled: set[str] = set()
     new_lines: list[str] = []
     for line in lines:

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.1</title>
+<title>MC 原版一键开服器 v1.2</title>
 <style>
   :root {
     --bg: #070b14;
@@ -565,6 +565,72 @@
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
+  /* ---------- 崩溃智能诊断横幅 ---------- */
+  .crash-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    margin-bottom: 10px;
+    border-radius: 12px;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.42);
+    flex-shrink: 0;
+  }
+  .crash-banner.show { display: flex; }
+  .crash-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .crash-title { font-size: 13px; font-weight: 700; color: #fca5a5; }
+  .crash-detail { font-size: 12px; color: var(--dim); line-height: 1.45; }
+  .crash-actions { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+  :root[data-theme="light"] .crash-banner { background: #fef2f2; border-color: rgba(220, 38, 38, 0.35); }
+  :root[data-theme="light"] .crash-title { color: #dc2626; }
+
+  /* ---------- 规则与备份页 ---------- */
+  .rules-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .rule-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+  }
+  .rule-label { font-size: 13px; font-weight: 600; color: var(--text); }
+  .rule-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .props-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .backup-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .backup-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--inset);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .backup-meta { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  .backup-tag { padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+  .backup-tag.auto { background: var(--blue-soft); color: #7dd3fc; }
+  .backup-tag.pre { background: var(--amber-soft); color: #fde68a; }
+  .backup-tag.manual { background: var(--emerald-soft); color: #6ee7b7; }
+  :root[data-theme="light"] .rule-item { background: #f8fafc; }
+  :root[data-theme="light"] .backup-tag.auto { color: #1d4ed8; }
+  :root[data-theme="light"] .backup-tag.pre { color: #b45309; }
+  :root[data-theme="light"] .backup-tag.manual { color: #047857; }
+
   /* ---------- Toast 通知 ---------- */
   .toast-wrap {
     position: fixed; right: 20px; bottom: 20px; z-index: 200;
@@ -792,7 +858,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.1</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.2</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -805,7 +871,7 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span id="tbTitleText">MC 原版一键开服器 v1.1</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.2</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" title="最小化" onclick="api().win_minimize()">
@@ -836,7 +902,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub" id="brandVerText">v1.1 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.2 完整版</div>
       </div>
     </div>
 
@@ -853,6 +919,10 @@
       <button class="nav-btn" data-page="saves" onclick="switchPage('saves')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
         存档管理
+      </button>
+      <button class="nav-btn" data-page="rules" onclick="switchPage('rules')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        规则与备份
       </button>
       <button class="nav-btn" data-page="network" onclick="switchPage('network')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -950,6 +1020,18 @@
         <div class="progress-text" id="progText">就绪</div>
       </div>
 
+      <!-- 智能崩溃诊断与一键自愈横幅 -->
+      <div class="crash-banner" id="crashBanner">
+        <div class="crash-info">
+          <div class="crash-title" id="crashTitle">检测到启动异常</div>
+          <div class="crash-detail" id="crashDetail"></div>
+        </div>
+        <div class="crash-actions">
+          <button class="btn btn-sm btn-primary" id="crashFixBtn" onclick="doCrashFix()">一键修复并重开</button>
+          <button class="btn btn-sm" onclick="dismissCrash()">忽略</button>
+        </div>
+      </div>
+
       <!-- 彩色终端 + 毛玻璃补全浮窗 -->
       <div class="console-card">
         <div class="console-head">
@@ -970,6 +1052,116 @@
             <span class="cmd-prompt">&gt;</span>
             <input type="text" class="cmd-input" id="cmdInput" placeholder="输入 MC 指令（支持 / 开头，例如 /gamemode creative 或 /time set day）" autocomplete="off" />
             <button class="btn btn-blue" style="padding:8px 18px;font-weight:700" onclick="sendCmd()">发送</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== 页签：规则与备份 ========== -->
+    <section class="page" id="page-rules">
+      <div class="page-header">
+        <div>
+          <div class="page-title">规则、配置与备份回档</div>
+          <div class="page-desc" id="rulesSubDesc">运行中点击规则开关秒生效；自动兼容 1.21.11+ / 26.x 与旧版指令</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="pill off" id="rulesRunPill">未运行</span>
+          <button class="btn btn-sm" onclick="quickEnv('day')">白天</button>
+          <button class="btn btn-sm" onclick="quickEnv('night')">夜晚</button>
+          <button class="btn btn-sm" onclick="quickEnv('clear')">晴天</button>
+          <button class="btn btn-sm btn-blue" onclick="quickEnv('save')">立即存盘</button>
+        </div>
+      </div>
+      <div class="page-scroll" style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px">
+            <div style="font-size:14.5px;font-weight:700">实时开黑游戏规则</div>
+            <span style="font-size:11.5px;color:var(--muted)" id="rulesVerHint">开关改动自动保存，开服状态下直接生效</span>
+          </div>
+          <div class="rules-grid" id="rulesGrid"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px">
+            <div style="font-size:14.5px;font-weight:700">可视化服务器配置（server.properties）</div>
+            <button class="btn btn-sm btn-primary" onclick="saveServerPropsUI()">保存配置</button>
+          </div>
+          <div class="props-grid">
+            <div class="field">
+              <label>游戏难度</label>
+              <select class="select" id="prDiff">
+                <option value="peaceful">和平 (peaceful)</option>
+                <option value="easy">简单 (easy)</option>
+                <option value="normal">普通 (normal)</option>
+                <option value="hard">困难 (hard)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>默认游戏模式</label>
+              <select class="select" id="prGm">
+                <option value="survival">生存 (survival)</option>
+                <option value="creative">创造 (creative)</option>
+                <option value="adventure">冒险 (adventure)</option>
+                <option value="spectator">旁观 (spectator)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>最大在线人数</label>
+              <input class="input mono" id="prMaxPlayers" type="number" min="1" max="100" value="20" />
+            </div>
+            <div class="field">
+              <label>渲染视距（区块）</label>
+              <input class="input mono" id="prViewDist" type="number" min="4" max="32" value="10" />
+            </div>
+            <div class="field">
+              <label>模拟视距（区块）</label>
+              <input class="input mono" id="prSimDist" type="number" min="4" max="32" value="10" />
+            </div>
+            <div class="field">
+              <label>出生点保护半径（0=不限制）</label>
+              <input class="input mono" id="prSpawnProt" type="number" min="0" max="64" value="16" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 180px 180px;gap:12px;margin-top:12px;align-items:end">
+            <div class="field">
+              <label>服务器欢迎语 MOTD（支持中文，自动转义防乱码）</label>
+              <input class="input" id="prMotd" placeholder="例如：欢迎来朋友的生存服" />
+            </div>
+            <div class="field">
+              <label>无人自动暂停（秒，0=关闭）</label>
+              <input class="input mono" id="prPauseEmpty" type="number" min="0" max="3600" value="0" />
+            </div>
+            <label class="toggle-row" style="cursor:pointer;height:36px">
+              <span>允许飞行</span>
+              <span class="switch"><input type="checkbox" id="prAllowFlight" /><span class="slider"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card" id="backupsSection">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <div>
+              <div style="font-size:14.5px;font-weight:700">定时自动热备份 & 一键安全回档</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px">回档前会自动先关服并将当前世界留底为「回档前」备份包，防手滑翻车</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <select class="select" id="bkAutoMins" style="width:145px">
+                <option value="0">自动备份：关闭</option>
+                <option value="15">每 15 分钟</option>
+                <option value="30">每 30 分钟</option>
+                <option value="60">每 60 分钟</option>
+              </select>
+              <select class="select" id="bkKeepCount" style="width:125px">
+                <option value="3">保留最近 3 份</option>
+                <option value="5" selected>保留最近 5 份</option>
+                <option value="10">保留最近 10 份</option>
+              </select>
+              <button class="btn btn-sm btn-blue" onclick="saveBackupPolicyUI()">保存策略</button>
+              <button class="btn btn-sm btn-primary" onclick="backupAndRefresh()">立即备份</button>
+            </div>
+          </div>
+          <div class="backup-list" id="backupList">
+            <div style="color:var(--muted);font-size:12px">暂无备份记录</div>
           </div>
         </div>
       </div>
@@ -1314,11 +1506,23 @@
 <!-- 删除确认 Modal -->
 <div class="modal-mask" id="delModal">
   <div class="modal" style="width:420px">
-    <div class="modal-title" style="color:#fca5a5">确认永久删除存档？</div>
+    <div class="modal-title" style="color:#fca5a5" id="delTitle">确认永久删除？</div>
     <div class="modal-desc" id="delDesc">删除后无法恢复。</div>
     <div class="modal-foot">
       <button class="btn" onclick="closeModal('delModal')">取消</button>
       <button class="btn btn-danger-solid" onclick="confirmDelete()">确认删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- 回档确认 Modal -->
+<div class="modal-mask" id="restoreModal">
+  <div class="modal" style="width:450px">
+    <div class="modal-title">确认安全回档？</div>
+    <div class="modal-desc" id="restoreDesc">回档前会自动将当前世界打包留底。</div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('restoreModal')">取消</button>
+      <button class="btn btn-primary" onclick="confirmRestore()">确认回档</button>
     </div>
   </div>
 </div>
@@ -1331,7 +1535,11 @@ let STATE = null;
 let lastActiveKey = null;
 let logCursor = 0;
 let pendingDeleteKey = "";
-let pendingDeleteType = "server"; // "server" | "client"
+let pendingDeleteType = "server"; // "server" | "client" | "backup"
+let pendingRestoreZip = "";
+let currentCrashAction = "";
+let currentPageId = "console";
+let rulesLoadedForKey = "";
 let cmdHistory = [];
 let cmdHistIdx = 0;
 let tabMatches = [];
@@ -1350,12 +1558,14 @@ function toast(msg, type = "ok") {
 }
 
 function switchPage(id) {
+  currentPageId = id;
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
   document.getElementById("page-" + id).classList.add("active");
   document.querySelector(`.nav-btn[data-page="${id}"]`).classList.add("active");
   hidePopup();
   if (id === "settings") loadJavas();
+  if (id === "rules") loadRulesPage();
 }
 
 function closeModal(id) { document.getElementById(id).classList.remove("show"); }
@@ -1786,6 +1996,24 @@ function renderState(s, resetLogs) {
   document.getElementById("progFill").style.width = `${Math.max(0, Math.min(100, s.progress_pct))}%`;
   document.getElementById("progText").textContent = s.progress_text || "就绪";
 
+  // 智能崩溃诊断与一键自愈横幅
+  const cBanner = document.getElementById("crashBanner");
+  if (cBanner) {
+    if (s.crash_diag && s.crash_diag.title) {
+      currentCrashAction = s.crash_diag.action || "";
+      document.getElementById("crashTitle").textContent = `检测到异常：${s.crash_diag.title}`;
+      document.getElementById("crashDetail").textContent = s.crash_diag.detail || "";
+      document.getElementById("crashFixBtn").textContent = s.crash_diag.action_label || "一键修复并重开";
+      cBanner.classList.add("show");
+    } else {
+      currentCrashAction = "";
+      cBanner.classList.remove("show");
+    }
+  }
+  if (currentPageId === "rules" && s.active_key && s.active_key !== rulesLoadedForKey) {
+    loadRulesPage();
+  }
+
   // 日志增量渲染
   const body = document.getElementById("consoleBody");
   if (resetLogs) { body.innerHTML = ""; logCursor = 0; }
@@ -2024,9 +2252,179 @@ async function confirmDelete() {
     else toast((r && r.error) || "删除失败", "err");
     return;
   }
+  if (targetType === "backup") {
+    const r = await api().delete_backup(targetKey, "");
+    closeModal("delModal");
+    if (r && r.ok) { toast(`已删除备份：${targetKey}`); loadBackupList(); }
+    else toast((r && r.error) || "删除失败", "err");
+    return;
+  }
   const r = await api().delete_instance(targetKey);
   closeModal("delModal");
   if (r.ok) { toast("已删除存档"); logCursor = 0; lastActiveKey = null; pollState(); } else toast(r.error, "warn");
+}
+
+// ---------- 崩溃智能诊断一键自愈 ----------
+async function doCrashFix() {
+  if (!currentCrashAction) return;
+  const r = await api().apply_crash_fix(currentCrashAction, "");
+  if (r && r.navigate === "rules") {
+    switchPage("rules");
+    setTimeout(() => document.getElementById("backupsSection")?.scrollIntoView({ behavior: "smooth" }), 120);
+    return;
+  }
+  if (r && r.ok) toast((r.note || "已执行自动修复") + "，正在重启服务器");
+  else toast((r && r.error) || "自动修复未完成", "warn");
+}
+async function dismissCrash() {
+  await api().dismiss_crash_diag("");
+  document.getElementById("crashBanner")?.classList.remove("show");
+}
+
+// ---------- 规则、配置与备份回档页 ----------
+let currentPvpVal = true;
+async function loadRulesPage() {
+  const s = await api().get_instance_settings("");
+  rulesLoadedForKey = s.key || "";
+  const runPill = document.getElementById("rulesRunPill");
+  const subDesc = document.getElementById("rulesSubDesc");
+  const grid = document.getElementById("rulesGrid");
+  if (!s.ok) {
+    if (subDesc) subDesc.textContent = s.error || "请先创建或选择存档";
+    if (runPill) { runPill.className = "pill off"; runPill.textContent = "未选择存档"; }
+    if (grid) grid.innerHTML = `<div style="color:var(--muted);font-size:12.5px">请先在左侧「控制台」或「存档管理」选中一个存档。</div>`;
+    return;
+  }
+  if (subDesc) subDesc.textContent = `当前存档：${s.name}（${s.version || "自定义"}）· 开关改动立即生效且自动记住`;
+  if (runPill) {
+    runPill.className = s.running ? "pill run" : "pill off";
+    runPill.textContent = s.running ? "运行中（热生效）" : "未运行（开服后自动应用）";
+  }
+  const defs = s.rule_defs || [];
+  const saved = s.gamerules || {};
+  const props = s.props || {};
+  currentPvpVal = typeof props.pvp === "boolean" ? props.pvp : true;
+  if (grid) {
+    grid.innerHTML = defs.map(d => {
+      const checked = Object.prototype.hasOwnProperty.call(saved, d.key)
+        ? !!saved[d.key]
+        : (d.key === "pvp" ? currentPvpVal : !!d.default);
+      return `<label class="rule-item" style="cursor:pointer">
+        <div>
+          <div class="rule-label">${esc(d.label)}</div>
+          <div class="rule-desc">${esc(d.desc)}</div>
+        </div>
+        <span class="switch"><input type="checkbox" ${checked ? "checked" : ""} onchange="toggleGameRule('${escJs(d.key)}', this.checked)" /><span class="slider"></span></span>
+      </label>`;
+    }).join("");
+  }
+  document.getElementById("prDiff").value = props.difficulty || "easy";
+  document.getElementById("prGm").value = props.gamemode || "survival";
+  document.getElementById("prMaxPlayers").value = props.max_players ?? 20;
+  document.getElementById("prViewDist").value = props.view_distance ?? 10;
+  document.getElementById("prSimDist").value = props.simulation_distance ?? 10;
+  document.getElementById("prSpawnProt").value = props.spawn_protection ?? 16;
+  document.getElementById("prMotd").value = props.motd || "";
+  document.getElementById("prPauseEmpty").value = props.pause_when_empty ?? 0;
+  document.getElementById("prAllowFlight").checked = !!props.allow_flight;
+  document.getElementById("bkAutoMins").value = String(s.auto_backup_mins || 0);
+  document.getElementById("bkKeepCount").value = String(s.backup_keep_count || 5);
+  await loadBackupList();
+}
+
+async function toggleGameRule(ruleKey, checked) {
+  if (ruleKey === "pvp") currentPvpVal = !!checked;
+  const r = await api().apply_gamerule(ruleKey, !!checked, "");
+  if (!r || !r.ok) return toast((r && r.error) || "设置失败", "err");
+  if (r.live) toast("规则已实时生效！");
+  else toast(r.message || "规则已保存，开服后自动生效");
+}
+
+async function quickEnv(act) {
+  const r = await api().quick_env_action(act, "");
+  if (!r || !r.ok) return toast((r && r.error) || "执行失败", "warn");
+  toast(r.message || "已执行");
+}
+
+async function saveServerPropsUI() {
+  const payload = {
+    difficulty: document.getElementById("prDiff").value,
+    gamemode: document.getElementById("prGm").value,
+    pvp: currentPvpVal,
+    max_players: parseInt(document.getElementById("prMaxPlayers").value, 10) || 20,
+    view_distance: parseInt(document.getElementById("prViewDist").value, 10) || 10,
+    simulation_distance: parseInt(document.getElementById("prSimDist").value, 10) || 10,
+    spawn_protection: parseInt(document.getElementById("prSpawnProt").value, 10),
+    pause_when_empty: parseInt(document.getElementById("prPauseEmpty").value, 10) || 0,
+    allow_flight: !!document.getElementById("prAllowFlight").checked,
+    motd: document.getElementById("prMotd").value.trim(),
+  };
+  const r = await api().save_server_props(payload, "");
+  if (!r || !r.ok) return toast((r && r.error) || "保存失败", "err");
+  toast(r.live ? "已保存（难度/模式已实时生效，其余重启后生效）" : "配置已保存，下次开服生效");
+}
+
+async function saveBackupPolicyUI() {
+  const mins = parseInt(document.getElementById("bkAutoMins").value, 10) || 0;
+  const keep = parseInt(document.getElementById("bkKeepCount").value, 10) || 5;
+  const r = await api().set_backup_policy(mins, keep, "");
+  if (!r || !r.ok) return toast((r && r.error) || "保存失败", "err");
+  toast(mins > 0 ? `已开启：每 ${mins} 分钟自动备份，保留最近 ${keep} 份` : "已关闭自动定时备份");
+}
+
+async function backupAndRefresh() {
+  await backupActive();
+  setTimeout(loadBackupList, 900);
+}
+
+async function loadBackupList() {
+  const box = document.getElementById("backupList");
+  if (!box) return;
+  const r = await api().list_backups("");
+  const items = (r && r.items) || [];
+  if (!items.length) {
+    box.innerHTML = `<div style="color:var(--muted);font-size:12px">暂无备份记录，点击右上角「立即备份」或开启定时备份。</div>`;
+    return;
+  }
+  box.innerHTML = items.map(it => {
+    const cls = it.kind === "自动" ? "auto" : (it.kind === "回档前" ? "pre" : "manual");
+    return `<div class="backup-row">
+      <div class="backup-meta">
+        <span class="backup-tag ${cls}">${esc(it.kind)}</span>
+        <span class="mono" style="font-weight:600">${esc(it.name)}</span>
+        <span style="color:var(--muted)">${it.size_mb} MB · ${esc(it.mtime)}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button class="btn btn-sm btn-primary" onclick="askRestore('${escJs(it.name)}')">一键回档</button>
+        <button class="btn btn-sm btn-danger" onclick="askDeleteBackup('${escJs(it.name)}')">删除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function askRestore(zipName) {
+  pendingRestoreZip = zipName;
+  document.getElementById("restoreDesc").textContent = `确定回档到「${zipName}」吗？软件会自动先安全关服，并把当前世界打包留底防后悔，回档完会自动重开服务器。`;
+  document.getElementById("restoreModal").classList.add("show");
+}
+
+async function confirmRestore() {
+  if (!pendingRestoreZip) return;
+  const name = pendingRestoreZip;
+  pendingRestoreZip = "";
+  closeModal("restoreModal");
+  const r = await api().restore_backup(name, "");
+  if (!r || !r.ok) return toast((r && r.error) || "回档启动失败", "err");
+  toast("正在后台安全回档，可切回控制台查看进度");
+  setTimeout(loadBackupList, 2500);
+}
+
+function askDeleteBackup(zipName) {
+  pendingDeleteKey = zipName;
+  pendingDeleteType = "backup";
+  document.getElementById("delTitle").textContent = "确认删除备份包？";
+  document.getElementById("delDesc").textContent = `确定要删除备份「${zipName}」吗？删除后无法恢复。`;
+  document.getElementById("delModal").classList.add("show");
 }
 
 // ---------- MC 风格可点击指令补全浮窗 ----------

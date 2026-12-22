@@ -2,7 +2,7 @@
 
 面向 Windows 的 **Minecraft Java 版原版一键开服与离线联机工具**，适配 **Radmin VPN** 虚拟局域网，帮房主和朋友省去繁琐的命令行、Java 环境配置和端口映射折腾。
 
-> 当前版本：**v1.1**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.2**（仅支持 Windows 10 / 11，64 位）
 
 ## 主要功能
 
@@ -14,6 +14,9 @@
   - 大文件（`server.jar`、便携版 `JRE`、`client.jar`）启用 32 线程 HTTP `Range` 并发下载（`requests.Session` 连接池复用 + SHA1 校验），探测失败秒切备用源，低速（`< 1 MB/s`）自动换源。
 - **联机辅助**：
   - 自动检测 Radmin VPN（`26.x.x.x`）IP 与 Windows 防火墙状态，支持一键 UAC 放行端口；
+  - 可视化中文游戏规则与 `server.properties` 设置（运行中热生效，自动适配 MC `1.21.11+ / 26.x` 新版 `snake_case` 规则名与旧版规则名，中文欢迎语 MOTD 自动转义防乱码）；
+  - 定时自动热备份（可按间隔与保留份数自动清理旧包）+ **一键安全回档**（回档前自动关服留底防翻车）；
+  - **13 类离线崩溃智能诊断横幅 + 一键自愈修复**（自动换空闲端口、恢复 Java、调内存、清残留锁、修损坏 JSON 等）；
   - 内置一键联机体检、导入本地存档（自动备份旧存档）、安全关服（`stop`）、在线玩家 OP 管理、中文指令补全与排错报告导出；
   - 自动关闭 `MC 26.x` 默认开启的 `white-list` 白名单，防止朋友被误拦。
 
@@ -22,7 +25,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.1.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.2.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -44,7 +47,7 @@ pip install -r requirements.txt
 python mc_webview_app.py
 
 # 3. 打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --exclude-module=PIL --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.1" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --exclude-module=PIL --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.2" mc_webview_app.py
 ```
 
 ## 文件说明

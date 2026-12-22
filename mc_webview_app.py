@@ -27,7 +27,7 @@ import mc_quick_server as core
 from mc_client import ClientManager, get_total_ram_gb, recommended_client_mem_gb
 
 APP_NAME = "MC 原版一键开服器"
-APP_VERSION = "v1.1"
+APP_VERSION = "v1.2"
 
 
 class AnimatedSplash:
@@ -235,6 +235,9 @@ class ServerRuntime:
         self.progress_pct: float = 0.0
         self.progress_text: str = "就绪"
         self.busy: bool = False
+        self.crash_diag: dict | None = None
+        self.backing_up: bool = False
+        self.last_auto_backup_ts: float = 0.0
         self.lock = threading.Lock()
 
     def is_running(self) -> bool:
@@ -301,6 +304,7 @@ class BridgeAPI:
         )
 
         self._reload_instances(select_first=True)
+        threading.Thread(target=self._auto_backup_loop, daemon=True).start()
 
     def attach_window(self, win: webview.Window) -> None:
         self._window = win
@@ -361,6 +365,8 @@ class BridgeAPI:
             elapsed = m_done.group(1)
             port = int(self.instance_metas.get(key, {}).get("port", 25565))
             rt.progress_pct = 100.0
+            rt.crash_diag = None
+            rt.last_auto_backup_ts = time.time()
             self._log("====================================================", key=key)
             if self.radmin_ip:
                 rt.progress_text = f"开服成功（耗时 {elapsed}）"
@@ -376,6 +382,25 @@ class BridgeAPI:
                 self._log("[提示] Radmin VPN 尚未打开！异地联机请先开启 Radmin 建房并刷新检测。", key=key)
             self._log("[关服] 请点【安全关服 (stop)】，不要强杀进程防炸档！", key=key)
             self._log("====================================================", key=key)
+            # 自动下发用户预设的实时游戏规则（兼容 1.21.11+/26.x snake_case 与旧版 camelCase）
+            meta = self.instance_metas.get(key, {})
+            rules = meta.get("gamerules")
+            ver = str(meta.get("version", ""))
+            if isinstance(rules, dict) and rules and rt.proc and rt.proc.stdin:
+                applied_cnt = 0
+                cmds_to_send: list[str] = []
+                for rk, rv in rules.items():
+                    cmd = core.format_gamerule_command(str(rk), bool(rv), ver)
+                    if cmd:
+                        cmds_to_send.append(cmd)
+                        applied_cnt += 1
+                if cmds_to_send:
+                    try:
+                        rt.proc.stdin.write("\n".join(cmds_to_send) + "\n")
+                        rt.proc.stdin.flush()
+                        self._log(f"[成功] 已自动应用 {applied_cnt} 项预设游戏规则", key=key)
+                    except Exception:
+                        pass
             return
         if "RUNNING IN OFFLINE/INSECURE MODE" in line and "offline" not in rt.alerted:
             rt.alerted.add("offline")
@@ -393,17 +418,156 @@ class BridgeAPI:
         if m_left:
             self._log(f"[中文提示] 玩家 {m_left.group(1)} 已退出服务器", key=key)
 
-    def _inspect_errors(self, line: str, rt: ServerRuntime, key: str) -> None:
-        checks = [
-            ("Address already in use", "端口被占用！请结束残留 Java 或把端口改为其他值（如 25566）。"),
-            ("UnsupportedClassVersionError", "Java 版本不匹配！请清除手动指定的 Java 让工具自动匹配。"),
-            ("OutOfMemoryError", "内存不足！请调大分配内存（如 4G/6G）后重启。"),
-            ("You need to agree to the EULA", "EULA 未同意！请打开同意 EULA 开关后重试。"),
+    def _set_crash_diag(self, rt: ServerRuntime, diag: dict, key: str) -> None:
+        if rt.crash_diag and rt.crash_diag.get("code") == diag.get("code"):
+            return
+        rt.crash_diag = diag
+        self._log(f"[错误] {diag['title']}：{diag['detail']}", key=key)
+
+    def _match_crash_text(self, line: str) -> dict | None:
+        low = line.lower()
+        rules: list[tuple[tuple[str, ...], dict]] = [
+            (
+                ("address already in use", "failed to bind to port", "bindexception"),
+                {
+                    "code": "port_in_use",
+                    "title": "端口被占用",
+                    "detail": "当前端口已被残留 Java 或其他程序占用，可一键切到空闲端口并重开。",
+                    "action": "switch_free_port",
+                    "action_label": "自动换空闲端口并重开",
+                },
+            ),
+            (
+                ("unsupportedclassversionerror", "class file version"),
+                {
+                    "code": "java_mismatch",
+                    "title": "Java 版本不匹配",
+                    "detail": "当前使用的 Java 版本与该 MC 版本不兼容，建议清除手动指定并让工具自动匹配。",
+                    "action": "auto_fix_java",
+                    "action_label": "恢复自动匹配 Java 并重开",
+                },
+            ),
+            (
+                ("outofmemoryerror",),
+                {
+                    "code": "heap_oom",
+                    "title": "分配内存不足",
+                    "detail": "服务器堆内存耗尽崩溃，建议自动调高 2GB 内存后重新启动。",
+                    "action": "bump_mem",
+                    "action_label": "调高 2GB 内存并重开",
+                },
+            ),
+            (
+                ("could not reserve enough space", "cannot allocate memory", "insufficient memory", "paging file is too small"),
+                {
+                    "code": "native_mem_fail",
+                    "title": "系统可用内存不足",
+                    "detail": "电脑当前空闲内存/虚拟内存不足以启动该容量，建议调回稳妥的 4GB。",
+                    "action": "safe_mem_4g",
+                    "action_label": "调回稳妥 4GB 内存并重开",
+                },
+            ),
+            (
+                ("you need to agree to the eula",),
+                {
+                    "code": "eula",
+                    "title": "EULA 协议未同意",
+                    "detail": "Minecraft 服务端要求同意 eula=true 才能启动。",
+                    "action": "fix_eula",
+                    "action_label": "自动同意 EULA 并重开",
+                },
+            ),
+            (
+                ("already locked", "sessionlock", "session.lock"),
+                {
+                    "code": "session_lock",
+                    "title": "存档锁文件残留",
+                    "detail": "上次异常关服留下了 world/session.lock 锁文件，可清理后重新启动。",
+                    "action": "unlock_session",
+                    "action_label": "清理残留锁文件并重开",
+                },
+            ),
+            (
+                ("invalid or corrupt jarfile", "unexpected end of zlib"),
+                {
+                    "code": "corrupt_jar",
+                    "title": "服务端核心损坏",
+                    "detail": "server.jar 文件不完整或已损坏，建议删除后重新高速下载。",
+                    "action": "redownload_jar",
+                    "action_label": "删除损坏核心并重下重开",
+                },
+            ),
+            (
+                ("jsonparseexception", "malformedjsonexception", "jsonsyntaxexception"),
+                {
+                    "code": "corrupt_json",
+                    "title": "JSON 配置文件损坏",
+                    "detail": "ops/whitelist/usercache 等 JSON 文件格式损坏，可备份后一键重置修复。",
+                    "action": "repair_json_configs",
+                    "action_label": "修复损坏的配置 JSON 并重开",
+                },
+            ),
+            (
+                ("serverhangwatchdog", "a single server tick took"),
+                {
+                    "code": "watchdog_hang",
+                    "title": "卡顿触发看门狗强杀",
+                    "detail": "单次世界更新耗时过长导致服务端主动自杀，可关闭 max-tick-time 保护。",
+                    "action": "disable_watchdog",
+                    "action_label": "关闭卡顿强杀保护并重开",
+                },
+            ),
+            (
+                ("cannot assign requested address",),
+                {
+                    "code": "bad_server_ip",
+                    "title": "server-ip 绑定错误",
+                    "detail": "server.properties 中填写了本机不存在的 IP 地址，清空即可恢复正常。",
+                    "action": "clear_server_ip",
+                    "action_label": "清空错误 IP 绑定并重开",
+                },
+            ),
+            (
+                ("world was last saved in newer", "newer version"),
+                {
+                    "code": "world_newer",
+                    "title": "存档版本过高（无法降级）",
+                    "detail": "当前 world 曾被更高版本 MC 打开过，建议前往备份列表回档到旧备份。",
+                    "action": "goto_backups",
+                    "action_label": "前往备份列表回档",
+                },
+            ),
+            (
+                ("net.minecraft.client.main.main",),
+                {
+                    "code": "wrong_client_jar",
+                    "title": "误选了客户端 JAR",
+                    "detail": "检测到启动的是客户端核心而非服务端 server.jar，清除后将自动下载正牌服务端。",
+                    "action": "clear_custom_jar",
+                    "action_label": "清除误选客户端 JAR 并重开",
+                },
+            ),
+            (
+                ("所有下载源均失败", "获取版本详情失败"),
+                {
+                    "code": "download_fail",
+                    "title": "下载核心或清单失败",
+                    "detail": "当前下载源连接异常，可一键切换其他下载源并重试。",
+                    "action": "switch_source_retry",
+                    "action_label": "切换下载源并重试启动",
+                },
+            ),
         ]
-        for kw, msg in checks:
-            if kw in line and kw not in rt.alerted:
-                rt.alerted.add(kw)
-                self._log(f"[错误] {msg}", key=key)
+        for keywords, diag in rules:
+            if any(kw in low for kw in keywords):
+                return dict(diag)
+        return None
+
+    def _inspect_errors(self, line: str, rt: ServerRuntime, key: str) -> None:
+        diag = self._match_crash_text(line)
+        if diag and diag["code"] not in rt.alerted:
+            rt.alerted.add(diag["code"])
+            self._set_crash_diag(rt, diag, key)
 
     def _reload_instances(self, select_first: bool = False) -> None:
         found = core.scan_instances(self.server_root)
@@ -698,6 +862,7 @@ class BridgeAPI:
             "server_root": str(self.server_root),
             "custom_jar": self.custom_jar,
             "custom_java": self.custom_java,
+            "crash_diag": active_rt.crash_diag if active_rt else None,
         }
 
     def get_versions(self, include_snapshots: bool = False) -> list[str]:
@@ -883,20 +1048,23 @@ class BridgeAPI:
         if rt.is_running() or rt.busy:
             return {"ok": False, "error": f"存档「{raw_name}」正在运行或部署中。"}
 
-        meta = {
+        existing_meta = self.instance_metas.get(folder, {})
+        meta = dict(existing_meta)
+        meta.update({
             "name": raw_name,
             "folder": folder,
             "version": ver_id,
             "mem_gb": mem_gb,
             "port": port,
             "offline_mode": offline_mode,
-        }
-        core.write_instance_meta(sdir, meta)
+        })
+        core.write_instance_meta(sdir, {k: v for k, v in meta.items() if k != "path"})
         meta["path"] = sdir
         self.instance_metas[folder] = meta
         self.active_key = folder
         rt.alerted.clear()
         rt.online_players.clear()
+        rt.crash_diag = None
         rt.busy = True
         rt.progress_pct = 2.0
         rt.progress_text = "准备部署..."
@@ -979,7 +1147,13 @@ class BridgeAPI:
                     java_exe = self._download_java(required_java, prog_cb, log_k)
 
             core.write_eula(sdir)
-            core.update_server_properties(sdir / "server.properties", port=port, online_mode=not offline_mode)
+            extra_props = self.instance_metas.get(key, {}).get("props")
+            core.update_server_properties(
+                sdir / "server.properties",
+                port=port,
+                online_mode=not offline_mode,
+                extra_props=extra_props if isinstance(extra_props, dict) else None,
+            )
             core.write_start_bat(sdir, java_exe, "server.jar", mem_gb)
             log_k(f"已配置：eula=true | 端口={port} | 正版验证={'关闭(支持离线)' if offline_mode else '开启'}")
 
@@ -1007,7 +1181,12 @@ class BridgeAPI:
             rt.progress_pct = 0.0
             rt.progress_text = "已停止"
         except Exception as e:
-            log_k(f"[错误] {e}")
+            err_msg = str(e)
+            diag = self._match_crash_text(err_msg)
+            if diag:
+                self._set_crash_diag(rt, diag, key)
+            else:
+                log_k(f"[错误] {err_msg}")
             rt.progress_pct = 0.0
             rt.progress_text = "出错"
         finally:
@@ -1145,6 +1324,364 @@ class BridgeAPI:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def _save_meta(self, key: str, meta: dict) -> None:
+        sdir = Path(meta.get("path") or (self.server_root / key))
+        sdir.mkdir(parents=True, exist_ok=True)
+        clean = {k: v for k, v in meta.items() if k != "path"}
+        core.write_instance_meta(sdir, clean)
+        meta["path"] = sdir
+        self.instance_metas[key] = meta
+
+    def get_instance_settings(self, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "请先选择或创建一个服务器存档", "rule_defs": core.GAMERULE_DEFS}
+        sdir = Path(meta.get("path") or (self.server_root / target))
+        disk_props = core.read_server_properties(sdir / "server.properties")
+        saved_props = meta.get("props") if isinstance(meta.get("props"), dict) else {}
+        merged_props = dict(disk_props)
+        for k, v in saved_props.items():
+            if k in merged_props:
+                merged_props[k] = v
+        rt = self.instances.get(target)
+        return {
+            "ok": True,
+            "key": target,
+            "name": meta.get("name", target),
+            "version": str(meta.get("version", "")),
+            "running": bool(rt and rt.is_running()),
+            "rule_defs": core.GAMERULE_DEFS,
+            "gamerules": dict(meta.get("gamerules") or {}),
+            "props": merged_props,
+            "auto_backup_mins": int(meta.get("auto_backup_mins", 0) or 0),
+            "backup_keep_count": max(1, int(meta.get("backup_keep_count", 5) or 5)),
+        }
+
+    def apply_gamerule(self, rule_key: str, value: bool, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "请先选中一个存档"}
+        val = bool(value)
+        rules = dict(meta.get("gamerules") or {})
+        rules[str(rule_key)] = val
+        meta["gamerules"] = rules
+        if rule_key == "pvp":
+            props = dict(meta.get("props") or {})
+            props["pvp"] = val
+            meta["props"] = props
+            sdir = Path(meta.get("path") or (self.server_root / target))
+            core.update_server_properties(
+                sdir / "server.properties",
+                port=int(meta.get("port", 25565) or 25565),
+                online_mode=not bool(meta.get("offline_mode", True)),
+                extra_props={"pvp": val},
+            )
+        self._save_meta(target, meta)
+        ver = str(meta.get("version", ""))
+        cmd = core.format_gamerule_command(str(rule_key), val, ver)
+        rt = self.instances.get(target)
+        rdef = next((d for d in core.GAMERULE_DEFS if d["key"] == rule_key), None)
+        label = rdef["label"] if rdef else rule_key
+        if rt and rt.is_running() and rt.proc and rt.proc.stdin:
+            if not cmd:
+                return {
+                    "ok": True,
+                    "live": False,
+                    "message": f"已保存「{label}」，当前版本（{ver or '未知'}）会在重启后按 server.properties 生效",
+                }
+            try:
+                rt.proc.stdin.write(cmd + "\n")
+                rt.proc.stdin.flush()
+                self._log(f"[规则] 已实时切换「{label}」→ {'开启' if val else '关闭'}（{cmd}）", key=target)
+                return {"ok": True, "live": True, "cmd": cmd}
+            except Exception as e:
+                return {"ok": False, "error": f"指令发送失败：{e}"}
+        return {"ok": True, "live": False, "cmd": cmd or ""}
+
+    def quick_env_action(self, action: str, key: str = "") -> dict:
+        target = key or self.active_key
+        rt = self.instances.get(target)
+        if not rt or not rt.is_running() or not rt.proc or not rt.proc.stdin:
+            return {"ok": False, "error": "服务器当前未运行，请先启动服务器"}
+        cmd_map = {
+            "day": ("time set day", "已切换为白天"),
+            "night": ("time set night", "已切换为夜晚"),
+            "clear": ("weather clear", "已切换为晴天"),
+            "rain": ("weather rain", "已切换为下雨"),
+            "save": ("save-all flush", "已立即将世界刷盘保存"),
+        }
+        if action not in cmd_map:
+            return {"ok": False, "error": "不支持的快捷指令"}
+        cmd, msg = cmd_map[action]
+        try:
+            rt.proc.stdin.write(cmd + "\n")
+            rt.proc.stdin.flush()
+            self._log(f"[快捷] {msg}（{cmd}）", key=target)
+            return {"ok": True, "message": msg}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def save_server_props(self, props: dict, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "请先选中一个存档"}
+        if not isinstance(props, dict):
+            return {"ok": False, "error": "配置格式无效"}
+        diff = str(props.get("difficulty", "easy"))
+        if diff not in ("peaceful", "easy", "normal", "hard"):
+            diff = "easy"
+        gm = str(props.get("gamemode", "survival"))
+        if gm not in ("survival", "creative", "adventure", "spectator"):
+            gm = "survival"
+        clean_props = {
+            "difficulty": diff,
+            "gamemode": gm,
+            "pvp": bool(props.get("pvp", True)),
+            "max_players": max(1, min(100, int(props.get("max_players", 20) or 20))),
+            "view_distance": max(4, min(32, int(props.get("view_distance", 10) or 10))),
+            "simulation_distance": max(4, min(32, int(props.get("simulation_distance", 10) or 10))),
+            "allow_flight": bool(props.get("allow_flight", False)),
+            "spawn_protection": max(0, min(64, int(props.get("spawn_protection", 16) if props.get("spawn_protection", 16) != "" else 16))),
+            "pause_when_empty": max(0, min(3600, int(props.get("pause_when_empty", 0) or 0))),
+            "motd": str(props.get("motd", "A Minecraft Server")).strip() or "A Minecraft Server",
+        }
+        meta["props"] = clean_props
+        rules = dict(meta.get("gamerules") or {})
+        rules["pvp"] = clean_props["pvp"]
+        meta["gamerules"] = rules
+        self._save_meta(target, meta)
+        sdir = Path(meta.get("path") or (self.server_root / target))
+        core.update_server_properties(
+            sdir / "server.properties",
+            port=int(meta.get("port", 25565) or 25565),
+            online_mode=not bool(meta.get("offline_mode", True)),
+            extra_props=clean_props,
+        )
+        rt = self.instances.get(target)
+        live_applied = False
+        if rt and rt.is_running() and rt.proc and rt.proc.stdin:
+            cmds = [f"difficulty {diff}", f"defaultgamemode {gm}"]
+            pvp_cmd = core.format_gamerule_command("pvp", clean_props["pvp"], str(meta.get("version", "")))
+            if pvp_cmd:
+                cmds.append(pvp_cmd)
+            try:
+                rt.proc.stdin.write("\n".join(cmds) + "\n")
+                rt.proc.stdin.flush()
+                live_applied = True
+            except Exception:
+                pass
+        self._log(
+            f"[成功] 已保存服务器配置（难度={diff} / 模式={gm} / 视距={clean_props['view_distance']}）"
+            + ("，部分项已实时生效" if live_applied else ""),
+            key=target,
+        )
+        return {"ok": True, "live": live_applied, "props": clean_props}
+
+    def dismiss_crash_diag(self, key: str = "") -> dict:
+        target = key or self.active_key
+        rt = self.instances.get(target)
+        if rt:
+            rt.crash_diag = None
+        return {"ok": True}
+
+    def apply_crash_fix(self, action: str, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "未找到当前存档"}
+        rt = self._get_rt(target, Path(meta["path"]))
+        if action == "goto_backups":
+            rt.crash_diag = None
+            return {"ok": True, "navigate": "rules"}
+        if rt.is_running():
+            return {"ok": False, "error": "请先安全关服后再执行自动修复"}
+        sdir = Path(meta.get("path") or (self.server_root / target))
+        note = ""
+        if action == "switch_free_port":
+            new_port = self._suggest_free_port()
+            meta["port"] = new_port
+            self._save_meta(target, meta)
+            note = f"已自动切换至空闲端口 {new_port}"
+        elif action == "auto_fix_java":
+            self.custom_java = ""
+            note = "已清除手动指定的 Java，恢复自动匹配"
+        elif action == "bump_mem":
+            new_mem = min(16, max(2, int(meta.get("mem_gb", 4) or 4) + 2))
+            meta["mem_gb"] = new_mem
+            self._save_meta(target, meta)
+            note = f"已将服务器内存调高至 {new_mem} GB"
+        elif action == "safe_mem_4g":
+            meta["mem_gb"] = 4
+            self._save_meta(target, meta)
+            note = "已将服务器内存调整为稳妥的 4 GB"
+        elif action == "fix_eula":
+            core.write_eula(sdir)
+            note = "已自动写入 eula=true"
+        elif action == "unlock_session":
+            lock_f = sdir / "world" / "session.lock"
+            if lock_f.exists():
+                lock_f.unlink(missing_ok=True)
+            note = "已清理残留的 session.lock 锁文件"
+        elif action == "redownload_jar":
+            self.custom_jar = ""
+            jar_f = sdir / "server.jar"
+            if jar_f.exists():
+                jar_f.unlink(missing_ok=True)
+            note = "已删除损坏核心，正在重新下载"
+        elif action == "repair_json_configs":
+            import json as _json
+            repaired = 0
+            for fn in ("usercache.json", "ops.json", "whitelist.json", "banned-players.json", "banned-ips.json"):
+                fp = sdir / fn
+                if not fp.is_file():
+                    continue
+                try:
+                    _json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+                except Exception:
+                    try:
+                        shutil.copy2(fp, sdir / f"{fn}.bak")
+                    except Exception:
+                        pass
+                    fp.write_text("[]\n", encoding="utf-8")
+                    repaired += 1
+            note = f"已备份并修复 {repaired} 个损坏的 JSON 配置文件"
+        elif action == "disable_watchdog":
+            core.update_server_properties(
+                sdir / "server.properties",
+                port=int(meta.get("port", 25565) or 25565),
+                online_mode=not bool(meta.get("offline_mode", True)),
+                extra_props={"max-tick-time": "-1"},
+            )
+            note = "已设置 max-tick-time=-1 关闭卡顿强杀保护"
+        elif action == "clear_server_ip":
+            core.update_server_properties(
+                sdir / "server.properties",
+                port=int(meta.get("port", 25565) or 25565),
+                online_mode=not bool(meta.get("offline_mode", True)),
+                extra_props={"server-ip": ""},
+            )
+            note = "已清空 server-ip 错误绑定"
+        elif action == "clear_custom_jar":
+            self.custom_jar = ""
+            note = "已清除误选的本地 JAR，恢复自动下载正牌服务端"
+        elif action == "switch_source_retry":
+            cur = self.user_cfg.get("download_source", "auto")
+            nxt = "official" if cur != "official" else "mirror"
+            self.set_download_source(nxt)
+            note = f"已切换下载源为 {nxt} 并准备重试"
+        else:
+            return {"ok": False, "error": "未知的修复动作"}
+
+        rt.crash_diag = None
+        self._log(f"[自愈] {note}，正在重新启动服务器…", key=target)
+        res = self.start_server({
+            "name": meta.get("name", target),
+            "version": meta.get("version", ""),
+            "port": int(meta.get("port", 25565) or 25565),
+            "mem_gb": int(meta.get("mem_gb", 4) or 4),
+            "offline_mode": bool(meta.get("offline_mode", True)),
+            "eula": True,
+        })
+        if not res.get("ok"):
+            return res
+        return {"ok": True, "note": note}
+
+    def _auto_backup_loop(self) -> None:
+        while not getattr(self, "_shutting_down", False):
+            time.sleep(15.0)
+            if getattr(self, "_shutting_down", False):
+                break
+            now = time.time()
+            for k, rt in list(self.instances.items()):
+                if not rt.is_running() or "done" not in rt.alerted or rt.backing_up:
+                    continue
+                meta = self.instance_metas.get(k, {})
+                mins = int(meta.get("auto_backup_mins", 0) or 0)
+                if mins <= 0:
+                    continue
+                if rt.last_auto_backup_ts <= 0:
+                    rt.last_auto_backup_ts = now
+                    continue
+                if now - rt.last_auto_backup_ts >= mins * 60:
+                    rt.last_auto_backup_ts = now
+                    threading.Thread(
+                        target=self._perform_backup,
+                        args=(k, "auto_world", True),
+                        daemon=True,
+                    ).start()
+
+    def _perform_backup(self, target: str, prefix: str = "world", silent: bool = False) -> Path | None:
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return None
+        sdir = Path(meta.get("path") or (self.server_root / target))
+        if not (sdir / "world").exists():
+            return None
+        rt = self.instances.get(target)
+        if rt and rt.backing_up:
+            return None
+        if rt:
+            rt.backing_up = True
+        bdir = sdir / "backups"
+        bdir.mkdir(exist_ok=True)
+        out_zip = bdir / f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+        paused_save = False
+        try:
+            if rt and rt.is_running() and rt.proc and rt.proc.stdin:
+                with rt.lock:
+                    log_idx = len(rt.logs)
+                try:
+                    rt.proc.stdin.write("save-off\nsave-all flush\n")
+                    rt.proc.stdin.flush()
+                    paused_save = True
+                    wait_until = time.time() + 2.5
+                    while time.time() < wait_until:
+                        with rt.lock:
+                            recent = [x["t"] for x in rt.logs[log_idx:]]
+                        if any("Saved the game" in ln for ln in recent):
+                            break
+                        time.sleep(0.1)
+                except Exception:
+                    pass
+            with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for fp in (sdir / "world").rglob("*"):
+                    if not fp.is_file():
+                        continue
+                    # 跳过 Windows 下被服务端独占锁定的 session.lock，防止在线热备份报 PermissionError
+                    if fp.name.lower() == "session.lock":
+                        continue
+                    zf.write(fp, fp.relative_to(sdir))
+            if prefix == "auto_world":
+                keep = max(1, int(meta.get("backup_keep_count", 5) or 5))
+                autos = sorted(bdir.glob("auto_world_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+                for old in autos[keep:]:
+                    try:
+                        old.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            tag = "[自动备份]" if silent else "[成功]"
+            self._log(f"{tag} 备份完成：{out_zip.name}", key=target)
+            return out_zip
+        except Exception as e:
+            try:
+                out_zip.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._log(f"[错误] 备份失败：{e}", key=target)
+            return None
+        finally:
+            if paused_save and rt and rt.is_running() and rt.proc and rt.proc.stdin:
+                try:
+                    rt.proc.stdin.write("save-on\n")
+                    rt.proc.stdin.flush()
+                except Exception:
+                    pass
+            if rt:
+                rt.backing_up = False
+
     def backup_world(self, key: str = "") -> dict:
         target = key or self.active_key
         meta = self.instance_metas.get(target)
@@ -1153,55 +1690,169 @@ class BridgeAPI:
         sdir = Path(meta["path"])
         if not (sdir / "world").exists():
             return {"ok": False, "error": "还没有检测到 world 存档文件夹"}
+        rt = self.instances.get(target)
+        if rt and rt.backing_up:
+            return {"ok": False, "error": "当前正在备份中，请稍候…"}
+        name_preview = f"world_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+        threading.Thread(
+            target=self._perform_backup,
+            args=(target, "world", False),
+            daemon=True,
+        ).start()
+        return {"ok": True, "name": name_preview}
+
+    def set_backup_policy(self, auto_mins: int, keep_count: int, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "请先选中一个存档"}
+        mins = max(0, min(1440, int(auto_mins or 0)))
+        keep = max(1, min(50, int(keep_count or 5)))
+        meta["auto_backup_mins"] = mins
+        meta["backup_keep_count"] = keep
+        self._save_meta(target, meta)
+        rt = self.instances.get(target)
+        if rt:
+            rt.last_auto_backup_ts = time.time()
+        desc = f"每 {mins} 分钟自动备份，保留最近 {keep} 份" if mins > 0 else "已关闭自动定时备份"
+        self._log(f"[备份] 策略已更新：{desc}", key=target)
+        return {"ok": True, "auto_backup_mins": mins, "backup_keep_count": keep}
+
+    def list_backups(self, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": True, "items": []}
+        sdir = Path(meta.get("path") or (self.server_root / target))
         bdir = sdir / "backups"
-        bdir.mkdir(exist_ok=True)
-        out_zip = bdir / f"world_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+        if not bdir.is_dir():
+            return {"ok": True, "items": []}
+        items = []
+        for zp in sorted(bdir.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True):
+            st = zp.stat()
+            if zp.name.startswith("auto_world_"):
+                kind = "自动"
+            elif zp.name.startswith("pre_restore_"):
+                kind = "回档前"
+            else:
+                kind = "手动"
+            items.append({
+                "name": zp.name,
+                "kind": kind,
+                "size_mb": round(st.st_size / (1024 * 1024), 2),
+                "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+            })
+        return {"ok": True, "items": items}
 
-        def worker():
-            rt = self.instances.get(target)
-            paused_save = False
+    def delete_backup(self, zip_name: str, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "未找到当前存档"}
+        zn = (zip_name or "").strip()
+        if not zn or "/" in zn or "\\" in zn or ".." in zn or not zn.lower().endswith(".zip"):
+            return {"ok": False, "error": "无效的备份文件名"}
+        sdir = Path(meta.get("path") or (self.server_root / target))
+        bdir = (sdir / "backups").resolve()
+        zp = (bdir / zn).resolve()
+        if zp.parent != bdir or not zp.is_file():
+            return {"ok": False, "error": "备份文件不存在"}
+        try:
+            zp.unlink()
+            self._log(f"[备份] 已删除备份：{zn}", key=target)
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": f"删除失败：{e}"}
+
+    def restore_backup(self, zip_name: str, key: str = "") -> dict:
+        target = key or self.active_key
+        meta = self.instance_metas.get(target)
+        if not meta:
+            return {"ok": False, "error": "未找到当前存档"}
+        zn = (zip_name or "").strip()
+        if not zn or "/" in zn or "\\" in zn or ".." in zn or not zn.lower().endswith(".zip"):
+            return {"ok": False, "error": "无效的备份文件名"}
+        sdir = Path(meta.get("path") or (self.server_root / target))
+        bdir = (sdir / "backups").resolve()
+        zp = (bdir / zn).resolve()
+        if zp.parent != bdir or not zp.is_file():
+            return {"ok": False, "error": "未找到该备份文件"}
+        rt = self._get_rt(target, sdir)
+        if rt.busy or rt.backing_up:
+            return {"ok": False, "error": "当前服务器正在部署或备份中，请稍候…"}
+
+        def _worker():
+            was_running = False
+            rt.busy = True
+            rt.progress_text = f"正在安全回档 {zn}..."
             try:
-                if rt and rt.is_running() and rt.proc and rt.proc.stdin:
-                    with rt.lock:
-                        log_idx = len(rt.logs)
-                    try:
-                        rt.proc.stdin.write("save-off\nsave-all flush\n")
-                        rt.proc.stdin.flush()
-                        paused_save = True
-                        wait_until = time.time() + 2.5
-                        while time.time() < wait_until:
-                            with rt.lock:
-                                recent = [x["t"] for x in rt.logs[log_idx:]]
-                            if any("Saved the game" in ln for ln in recent):
-                                break
-                            time.sleep(0.1)
-                    except Exception:
-                        pass
-                with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                    for fp in (sdir / "world").rglob("*"):
-                        if not fp.is_file():
-                            continue
-                        # 跳过 Windows 下被服务端独占锁定的 session.lock，防止在线热备份报 PermissionError
-                        if fp.name.lower() == "session.lock":
-                            continue
-                        zf.write(fp, fp.relative_to(sdir))
-                self._log(f"[成功] 备份完成：{out_zip.name}", key=target)
-            except Exception as e:
-                try:
-                    out_zip.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                self._log(f"[错误] 备份失败：{e}", key=target)
-            finally:
-                if paused_save and rt and rt.is_running() and rt.proc and rt.proc.stdin:
-                    try:
-                        rt.proc.stdin.write("save-on\n")
-                        rt.proc.stdin.flush()
-                    except Exception:
-                        pass
+                # 1. 运行中先安全关服，等待进程彻底退出
+                if rt.is_running():
+                    was_running = True
+                    self.stop_server(target)
+                    deadline = time.time() + 12.0
+                    while time.time() < deadline and rt.is_running():
+                        time.sleep(0.15)
+                    if rt.is_running():
+                        raise RuntimeError("服务器未能在 12 秒内安全关闭，已中止回档防损坏存档")
 
-        threading.Thread(target=worker, daemon=True).start()
-        return {"ok": True, "name": out_zip.name}
+                # 2. 校验备份包结构并防 ZipSlip 路径穿越
+                with zipfile.ZipFile(zp, "r") as zf:
+                    infos = zf.infolist()
+                    has_world_prefix = any(i.filename.replace("\\", "/").startswith("world/") for i in infos)
+                    extract_root = sdir if has_world_prefix else (sdir / "world")
+                    root_resolved = extract_root.resolve()
+                    for info in infos:
+                        norm = info.filename.replace("\\", "/")
+                        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+                            raise RuntimeError(f"备份包包含非法路径：{info.filename}")
+                        dest_check = (root_resolved / norm).resolve()
+                        if dest_check != root_resolved and root_resolved not in dest_check.parents:
+                            raise RuntimeError(f"备份包路径越界：{info.filename}")
+
+                # 3. 回档前先为当前 world 留底（pre_restore_*.zip），防止后悔
+                world_dir = sdir / "world"
+                pre_name = ""
+                if world_dir.exists():
+                    bdir.mkdir(exist_ok=True)
+                    pre_zip = bdir / f"pre_restore_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+                    with zipfile.ZipFile(pre_zip, "w", compression=zipfile.ZIP_DEFLATED) as zfw:
+                        for fp in world_dir.rglob("*"):
+                            if fp.is_file() and fp.name.lower() != "session.lock":
+                                zfw.write(fp, fp.relative_to(sdir))
+                    if not pre_zip.is_file():
+                        raise RuntimeError("回档前保护备份创建失败，已取消回档")
+                    pre_name = pre_zip.name
+                    shutil.rmtree(world_dir)
+
+                # 4. 解压目标备份包
+                extract_root.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(zp, "r") as zf:
+                    zf.extractall(extract_root)
+                self._log(
+                    f"[成功] 已从 {zn} 安全回档！" + (f"（原世界已留底为 {pre_name}）" if pre_name else ""),
+                    key=target,
+                )
+                rt.progress_text = "回档完成"
+                rt.busy = False
+                if was_running:
+                    self._log("[提示] 正在为你自动重新启动服务器…", key=target)
+                    self.start_server({
+                        "name": meta.get("name", target),
+                        "version": meta.get("version", ""),
+                        "port": int(meta.get("port", 25565) or 25565),
+                        "mem_gb": int(meta.get("mem_gb", 4) or 4),
+                        "offline_mode": bool(meta.get("offline_mode", True)),
+                        "eula": True,
+                    })
+            except Exception as e:
+                self._log(f"[错误] 回档失败：{e}", key=target)
+                rt.progress_text = "回档失败"
+            finally:
+                rt.busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True}
 
     def open_server_dir(self, key: str = "") -> dict:
         target = key or self.active_key
