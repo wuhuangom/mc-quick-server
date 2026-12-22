@@ -650,10 +650,20 @@ def _parallel_range_download(
     win_box = [start_t, 0, None]  # [win_t, win_dl, slow_since]
     abort_ev = threading.Event()
     abort_reason = [""]
+    fallback_single = [False]
     file_lock = threading.Lock()
     tls = threading.local()
     sessions_created: list[requests.Session] = []
     sessions_lock = threading.Lock()
+
+    def _close_all_sessions() -> None:
+        with sessions_lock:
+            snap = list(sessions_created)
+        for sess in snap:
+            try:
+                sess.close()
+            except Exception:
+                pass
 
     def _get_session() -> requests.Session:
         sess = getattr(tls, "session", None)
@@ -676,9 +686,11 @@ def _parallel_range_download(
 
     def _fetch_chunk(item: tuple[int, int, int]) -> None:
         _, s, e = item
+        expected_len = e - s + 1
         last_err: Exception | None = None
         for _attempt in range(3):
             _check_cancelled()
+            chunk_got = 0
             try:
                 sess = _get_session()
                 with sess.get(
@@ -687,7 +699,12 @@ def _parallel_range_download(
                     stream=True,
                     timeout=(5.0, float(timeout)),
                 ) as r:
-                    if r.status_code not in (200, 206):
+                    if r.status_code == 200 and total > expected_len:
+                        fallback_single[0] = True
+                        abort_reason[0] = "节点未返回 206 分段响应，回退单流下载"
+                        abort_ev.set()
+                        raise RuntimeError(abort_reason[0])
+                    if r.status_code != 206 and not (r.status_code == 200 and total == expected_len):
                         raise RuntimeError(f"HTTP {r.status_code}")
                     buf = bytearray()
                     for piece in r.iter_content(chunk_size=1024 * 64):
@@ -695,8 +712,15 @@ def _parallel_range_download(
                         if not piece:
                             continue
                         buf.extend(piece)
+                        if len(buf) > expected_len:
+                            fallback_single[0] = True
+                            abort_reason[0] = "节点返回数据超出分段范围，回退单流下载"
+                            abort_ev.set()
+                            raise RuntimeError(abort_reason[0])
+                        piece_len = len(piece)
+                        chunk_got += piece_len
                         with lock:
-                            downloaded_box[0] += len(piece)
+                            downloaded_box[0] += piece_len
                             dl = downloaded_box[0]
                             now = time.time()
                             elapsed = max(now - start_t, 0.05)
@@ -722,36 +746,49 @@ def _parallel_range_download(
                                     win_box[2] = None
                         progress_cb(pct, text)
                         _check_cancelled()
-                expected_len = e - s + 1
                 if len(buf) != expected_len:
                     raise RuntimeError(f"分段长度不完整: {len(buf)}/{expected_len}")
+                _check_cancelled()
                 with file_lock:
+                    _check_cancelled()
                     with tmp_path.open("r+b") as out:
                         out.seek(s)
                         out.write(buf)
                 return
             except Exception as ex:
+                if chunk_got > 0:
+                    with lock:
+                        downloaded_box[0] = max(0, downloaded_box[0] - chunk_got)
+                        win_box[1] = min(win_box[1], downloaded_box[0])
                 if (stop_flag and stop_flag.is_set()) or abort_ev.is_set():
-                    raise RuntimeError(abort_reason[0] or "用户取消了下载")
+                    raise RuntimeError(abort_reason[0] or "用户取消了下载") from None
                 last_err = ex
                 time.sleep(0.25)
         abort_reason[0] = f"分段 {s}-{e} 下载失败：{last_err}"
         abort_ev.set()
         raise RuntimeError(abort_reason[0])
 
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    completed_ok = False
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [pool.submit(_fetch_chunk, item) for item in ranges]
-            for fut in concurrent.futures.as_completed(futs):
-                fut.result()
+        futs = [pool.submit(_fetch_chunk, item) for item in ranges]
+        for fut in concurrent.futures.as_completed(futs):
+            fut.result()
+        completed_ok = True
         return True
+    except Exception:
+        abort_ev.set()
+        _close_all_sessions()
+        if fallback_single[0] and not (stop_flag and stop_flag.is_set()):
+            return False
+        raise
     finally:
         abort_ev.set()
-        for sess in sessions_created:
-            try:
-                sess.close()
-            except Exception:
-                pass
+        if completed_ok:
+            pool.shutdown(wait=True)
+        else:
+            pool.shutdown(wait=False, cancel_futures=True)
+        _close_all_sessions()
 
 
 def download_file_with_fallback(
@@ -800,6 +837,9 @@ def download_file_with_fallback(
     last_err: Exception | None = None
 
     for idx, url in enumerate(ordered_urls, 1):
+        if stop_flag and stop_flag.is_set():
+            raise RuntimeError("用户取消了下载")
+        tmp_path = dest.with_suffix(f"{dest.suffix}.part.{idx}")
         remaining = ordered_urls[idx:]
         has_fallback = bool(remaining)
         next_has_live = any(probe_ms.get(u, 0.0) > 0 for u in remaining)
@@ -881,7 +921,12 @@ def download_file_with_fallback(
             return
         except Exception as e:
             last_err = e
-            tmp_path.unlink(missing_ok=True)
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if stop_flag and stop_flag.is_set():
+                raise RuntimeError("用户取消了下载") from None
             log_cb(f"[提示] 当前源未完成：{e}")
 
     raise RuntimeError(f"所有下载源均失败：{last_err}")
@@ -962,6 +1007,26 @@ def find_local_javas(runtime_root: Path) -> list[tuple[int, Path]]:
             found.append((ver, exe))
     found.sort(key=lambda x: x[0], reverse=True)
     return found
+
+
+def guess_required_java_major(version: str) -> int:
+    """离线或版本清单未就绪时，按 MC 原版版本号规律精确估算所需 Java 主版本"""
+    v = (version or "").strip()
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", v)
+    if not m:
+        return 21
+    maj = int(m.group(1))
+    mino = int(m.group(2))
+    patch = int(m.group(3)) if m.group(3) else 0
+    if maj >= 26:
+        return 25
+    if maj == 1:
+        if mino >= 21 or (mino == 20 and patch >= 5):
+            return 21
+        if mino >= 17:
+            return 17
+        return 8
+    return 21
 
 
 def pick_best_java(found: list[tuple[int, Path]], required_major: int) -> Path | None:
@@ -1065,12 +1130,17 @@ def detect_radmin_and_lan_ips() -> tuple[str | None, str | None, str | None]:
         except Exception:
             pass
 
+    def _is_rfc1918_172(addr: str) -> bool:
+        parts = addr.split(".")
+        return len(parts) == 4 and parts[0] == "172" and parts[1].isdigit() and 16 <= int(parts[1]) <= 31
+
     raw_radmin_ip = next((ip for ip in ips if ip.startswith("26.")), None)
     active_radmin_ip = raw_radmin_ip if (raw_radmin_ip and radmin_gui_running) else None
     cached_radmin_ip = raw_radmin_ip if (raw_radmin_ip and not radmin_gui_running) else None
-    lan_ip = next(
-        (ip for ip in ips if ip.startswith(("192.168.", "10.", "172."))),
-        None,
+    lan_ip = (
+        next((ip for ip in ips if ip.startswith("192.168.")), None)
+        or next((ip for ip in ips if ip.startswith("10.")), None)
+        or next((ip for ip in ips if _is_rfc1918_172(ip)), None)
     )
     return active_radmin_ip, cached_radmin_ip, lan_ip
 

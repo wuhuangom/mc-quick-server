@@ -2,7 +2,7 @@
 
 面向 Windows 的 **Minecraft Java 版原版一键开服与离线联机工具**，适配 **Radmin VPN** 虚拟局域网，帮房主和朋友省去繁琐的命令行、Java 环境配置和端口映射折腾。
 
-> 当前版本：**v1.0**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.1**（仅支持 Windows 10 / 11，64 位）
 
 ## 主要功能
 
@@ -22,7 +22,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.0.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.1.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -44,7 +44,7 @@ pip install -r requirements.txt
 python mc_webview_app.py
 
 # 3. 打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --exclude-module=PIL --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.0" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --exclude-module=PIL --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.1" mc_webview_app.py
 ```
 
 ## 文件说明

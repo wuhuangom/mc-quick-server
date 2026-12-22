@@ -6,7 +6,6 @@ MC 原版一键开服器 v3.0 - 现代桌面版 (pywebview + Edge WebView2)
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import re
@@ -28,7 +27,7 @@ import mc_quick_server as core
 from mc_client import ClientManager, get_total_ram_gb, recommended_client_mem_gb
 
 APP_NAME = "MC 原版一键开服器"
-APP_VERSION = "v1.0"
+APP_VERSION = "v1.1"
 
 
 class AnimatedSplash:
@@ -292,6 +291,8 @@ class BridgeAPI:
         self.custom_java: str = ""
         self.cancel_event = threading.Event()
         self._net_busy = False
+        self._shutting_down = False
+        self._shutdown_lock = threading.Lock()
         self.client = ClientManager(
             get_data_dir_fn=lambda: self.data_dir,
             get_runtime_root_fn=lambda: self.runtime_root,
@@ -367,7 +368,7 @@ class BridgeAPI:
                 self._log(f"[本机] 自己进服：多人游戏 -> 直接连接 -> 127.0.0.1:{port}", key=key)
                 self._log(f"[联机] Radmin VPN 已运行！发给朋友：{self.radmin_ip}:{port}", key=key)
             else:
-                rt.progress_text = f"开服成功（Radmin 未打开）"
+                rt.progress_text = "开服成功（Radmin 未打开）"
                 self._log(f"[成功] 开服成功！（耗时 {elapsed}）目前仅本机/局域网可进！", key=key)
                 self._log(f"[本机] 自己进服：多人游戏 -> 直接连接 -> 127.0.0.1:{port}", key=key)
                 if self.lan_ip:
@@ -791,6 +792,21 @@ class BridgeAPI:
         return {"ok": True}
 
     def open_or_download_radmin(self) -> dict:
+        prog_dirs = [
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+        ]
+        for base in prog_dirs:
+            if not base:
+                continue
+            exe = Path(base) / "Radmin VPN" / "RvRvpnGui.exe"
+            if exe.is_file():
+                try:
+                    os.startfile(str(exe))
+                    self._log(f"[成功] 已启动本机 Radmin VPN：{exe}")
+                    return {"ok": True, "mode": "installed", "name": exe.name}
+                except Exception as e:
+                    self._log(f"[提示] 启动已安装的 Radmin VPN 失败：{e}")
         installers = sorted(self.base_dir.glob("Radmin_VPN*.exe"), reverse=True)
         if installers:
             try:
@@ -813,6 +829,8 @@ class BridgeAPI:
             return {"ok": False, "error": "请先选择 MC 原版版本号"}
         folder = core.sanitize_instance_name(raw_name)
         sdir = self.server_root / folder
+        if folder in self.instance_metas or (sdir / "mc_instance.json").exists():
+            return {"ok": False, "error": f"存档「{raw_name}」已存在，请换个名称或直接在列表中启动"}
         sdir.mkdir(parents=True, exist_ok=True)
         meta = {
             "name": raw_name,
@@ -898,7 +916,7 @@ class BridgeAPI:
         try:
             sdir.mkdir(parents=True, exist_ok=True)
             jar_path = sdir / "server.jar"
-            required_java = 21
+            required_java = core.guess_required_java_major(ver_id) if ver_id else 21
 
             if self.custom_jar:
                 src = Path(self.custom_jar)
@@ -910,7 +928,7 @@ class BridgeAPI:
                 if ver_id in self.version_map:
                     try:
                         vmeta = self._fetch_vjson(self.version_map[ver_id]["url"])
-                        required_java = int(vmeta.get("javaVersion", {}).get("majorVersion", 21))
+                        required_java = int(vmeta.get("javaVersion", {}).get("majorVersion", required_java))
                     except Exception:
                         pass
             else:
@@ -918,14 +936,7 @@ class BridgeAPI:
                 if not v_entry:
                     if jar_path.exists():
                         log_k("版本清单尚未就绪，直接复用本地已有 server.jar 秒启动。")
-                        if ver_id.startswith(("1.12", "1.11", "1.10", "1.9", "1.8", "1.7")):
-                            required_java = 8
-                        elif ver_id.startswith(("1.17", "1.18", "1.19", "1.20.0", "1.20.1", "1.20.2", "1.20.3", "1.20.4")):
-                            required_java = 17
-                        elif ver_id.startswith(("1.20.5", "1.20.6", "1.21")):
-                            required_java = 21
-                        elif ver_id.startswith("26."):
-                            required_java = 25
+                        required_java = core.guess_required_java_major(ver_id)
                     elif self.loading_versions:
                         raise RuntimeError("正在拉取版本镜像清单，请稍等 2～3 秒再点启动。")
                     else:
@@ -1019,7 +1030,8 @@ class BridgeAPI:
         if len(candidates) == 1:
             return core.http_get_json(candidates[0], timeout=10)  # type: ignore[return-value]
         last_err = None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(candidates))
+        try:
             futs = [pool.submit(core.http_get_json, u, 8) for u in candidates]
             for fut in concurrent.futures.as_completed(futs):
                 try:
@@ -1028,6 +1040,8 @@ class BridgeAPI:
                         return data
                 except Exception as e:
                     last_err = e
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         raise RuntimeError(f"获取版本详情失败：{last_err}")
 
     def _download_java(self, major: int, prog_cb, log_k) -> Path:
@@ -1066,7 +1080,7 @@ class BridgeAPI:
 
     def stop_all_servers(self) -> dict:
         cnt = 0
-        for k, rt in self.instances.items():
+        for _k, rt in self.instances.items():
             if rt.is_running() and rt.proc and rt.proc.stdin:
                 try:
                     rt.proc.stdin.write("stop\n")
@@ -1075,6 +1089,23 @@ class BridgeAPI:
                 except Exception:
                     pass
         return {"ok": True, "count": cnt}
+
+    def shutdown_gracefully(self, max_wait: float = 12.0) -> None:
+        """关闭窗口前取消在途下载，并等待所有运行中的服务器完整保存世界后退出"""
+        with self._shutdown_lock:
+            if self._shutting_down:
+                return
+            self._shutting_down = True
+        self.cancel_event.set()
+        running = [rt for rt in self.instances.values() if rt.is_running()]
+        if not running:
+            return
+        self.stop_all_servers()
+        deadline = time.time() + max_wait
+        while time.time() < deadline:
+            if not any(rt.is_running() for rt in running):
+                break
+            time.sleep(0.15)
 
     def send_command(self, raw_cmd: str) -> dict:
         cmd = (raw_cmd or "").strip().lstrip("/").strip()
@@ -1127,14 +1158,47 @@ class BridgeAPI:
         out_zip = bdir / f"world_{time.strftime('%Y%m%d_%H%M%S')}.zip"
 
         def worker():
+            rt = self.instances.get(target)
+            paused_save = False
             try:
+                if rt and rt.is_running() and rt.proc and rt.proc.stdin:
+                    with rt.lock:
+                        log_idx = len(rt.logs)
+                    try:
+                        rt.proc.stdin.write("save-off\nsave-all flush\n")
+                        rt.proc.stdin.flush()
+                        paused_save = True
+                        wait_until = time.time() + 2.5
+                        while time.time() < wait_until:
+                            with rt.lock:
+                                recent = [x["t"] for x in rt.logs[log_idx:]]
+                            if any("Saved the game" in ln for ln in recent):
+                                break
+                            time.sleep(0.1)
+                    except Exception:
+                        pass
                 with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                     for fp in (sdir / "world").rglob("*"):
-                        if fp.is_file():
-                            zf.write(fp, fp.relative_to(sdir))
+                        if not fp.is_file():
+                            continue
+                        # 跳过 Windows 下被服务端独占锁定的 session.lock，防止在线热备份报 PermissionError
+                        if fp.name.lower() == "session.lock":
+                            continue
+                        zf.write(fp, fp.relative_to(sdir))
                 self._log(f"[成功] 备份完成：{out_zip.name}", key=target)
             except Exception as e:
+                try:
+                    out_zip.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 self._log(f"[错误] 备份失败：{e}", key=target)
+            finally:
+                if paused_save and rt and rt.is_running() and rt.proc and rt.proc.stdin:
+                    try:
+                        rt.proc.stdin.write("save-on\n")
+                        rt.proc.stdin.flush()
+                    except Exception:
+                        pass
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True, "name": out_zip.name}
@@ -1436,6 +1500,7 @@ class BridgeAPI:
 
     def win_close(self) -> dict:
         try:
+            self.shutdown_gracefully()
             if self._window:
                 self._window.destroy()
         except Exception:
@@ -1524,10 +1589,7 @@ def main() -> None:
         api.attach_window(win)
 
     def on_closing():
-        running = [k for k, rt in api.instances.items() if rt.is_running()]
-        if running:
-            api.stop_all_servers()
-            time.sleep(1.0)
+        api.shutdown_gracefully()
         return True
 
     # 极端环境兜底：防止永久停在启动进度窗（不会再提前露出白屏）

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.0</title>
+<title>MC 原版一键开服器 v1.1</title>
 <style>
   :root {
     --bg: #070b14;
@@ -431,6 +431,12 @@
     line-height: 1.55;
     user-select: text;
   }
+  .console-box {
+    background: rgba(6, 10, 20, 0.92);
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+    user-select: text;
+  }
   .log-line { white-space: pre-wrap; word-break: break-all; color: #cbd5e1; }
   .log-line.ok { color: #34d399; }
   .log-line.info { color: #38bdf8; }
@@ -786,7 +792,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title">MC 原版一键开服器 v1.0</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.1</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -799,7 +805,7 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span>MC 原版一键开服器 v1.0</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.1</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" title="最小化" onclick="api().win_minimize()">
@@ -830,7 +836,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub">v1.0 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.1 完整版</div>
       </div>
     </div>
 
@@ -1019,7 +1025,7 @@
             <div class="step-list">
               <div class="step-item"><div class="step-num">1</div><div>房主和朋友都安装并打开 <b>Radmin VPN</b>（点左侧按钮可直接启动同目录安装包）。</div></div>
               <div class="step-item"><div class="step-num">2</div><div>房主点 <b>网络 → 创建网络</b> 设房间名和密码；朋友点 <b>网络 → 加入网络</b> 进同一房间。</div></div>
-              <div class="step-item"><div class="step-num">3</div><div>点下方「打包复制给朋友」，朋友打开同一个软件粘贴口令即可直连！</div></div>
+              <div class="step-item"><div class="step-num">3</div><div>切到左侧 <b>启动游戏 → 复制口令给朋友</b>，朋友打开本软件点 <b>粘贴口令自动填</b> 即可直连！</div></div>
             </div>
           </div>
         </div>
@@ -1355,7 +1361,24 @@ function switchPage(id) {
 function closeModal(id) { document.getElementById(id).classList.remove("show"); }
 
 function esc(s) {
-  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escJs(s) {
+  return String(s)
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function setTheme(name) {
@@ -1385,6 +1408,16 @@ async function boot() {
   } catch (e) { setTheme("light"); }
   try {
     INIT = await api().get_init_data();
+    if (INIT.version) {
+      const fullTitle = `${INIT.app_name || "MC 原版一键开服器"} ${INIT.version}`;
+      document.title = fullTitle;
+      const bt = document.getElementById("bootTitleText");
+      if (bt) bt.textContent = fullTitle;
+      const tt = document.getElementById("tbTitleText");
+      if (tt) tt.textContent = fullTitle;
+      const bv = document.getElementById("brandVerText");
+      if (bv) bv.textContent = `${INIT.version} 完整版`;
+    }
     if (INIT.client_username) document.getElementById("clUser").value = INIT.client_username;
     if (INIT.client_mem_auto_gb) {
       const autoOpt = document.getElementById("clMemAutoOpt");
@@ -1422,6 +1455,7 @@ async function boot() {
 
 let clLogCursor = 0;
 let clVersionsLoaded = false;
+let lastAutoClientAddr = "";
 async function ensureClientVersions() {
   if (clVersionsLoaded) return;
   try {
@@ -1466,6 +1500,7 @@ async function setDownloadSource(mode) {
   const r = await api().set_download_source(mode);
   if (r && r.ok) {
     updateDownloadSourceUI(r.mode);
+    clVersionsLoaded = false;
     toast("已切换下载源，正在重新拉取版本列表...");
     api().refresh_versions();
   }
@@ -1609,8 +1644,12 @@ async function pollClientState() {
       const a = STATE.instances.find(x => x.key === STATE.active_key) || STATE.instances[0];
       if (a && a.version) verEl.value = a.version;
     }
-    if (addrEl && !addrEl.value && STATE) {
-      addrEl.value = `127.0.0.1:${STATE.cur_port || 25565}`;
+    if (addrEl && STATE) {
+      const targetLocal = `127.0.0.1:${STATE.cur_port || 25565}`;
+      if (!addrEl.value || addrEl.value === lastAutoClientAddr) {
+        addrEl.value = targetLocal;
+        lastAutoClientAddr = targetLocal;
+      }
     }
 
     document.getElementById("clProgText").textContent = cs.progress_text || "就绪";
@@ -1633,13 +1672,13 @@ async function pollClientState() {
           ? "border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#b45309;"
           : "";
         return `<div style="display:inline-flex;align-items:center;gap:4px;padding:4px 6px 4px 10px;border-radius:9px;border:1px solid var(--border-hi);background:var(--inset);${badgeStyle}">
-          <span class="mono" style="font-size:12.5px;font-weight:600;cursor:pointer" title="点击选用此版本" onclick="setSelectValueEnsure('clVer','${esc(item.id)}')">${label}</span>
-          <button class="btn btn-sm btn-danger" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="deleteClientVer('${esc(item.id)}','${esc(item.actual)}',${item.mismatch ? 'true' : 'false'})">删除</button>
+          <span class="mono" style="font-size:12.5px;font-weight:600;cursor:pointer" title="点击选用此版本" onclick="setSelectValueEnsure('clVer','${escJs(item.id)}')">${label}</span>
+          <button class="btn btn-sm btn-danger" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="deleteClientVer('${escJs(item.id)}','${escJs(item.actual)}',${item.mismatch ? 'true' : 'false'})">删除</button>
         </div>`;
       }).join("");
     } else if (cs.installed_versions && cs.installed_versions.length) {
       wrap.innerHTML = cs.installed_versions.map(v =>
-        `<button class="btn btn-sm" onclick="setSelectValueEnsure('clVer','${esc(v)}')">${esc(v)}</button>`
+        `<button class="btn btn-sm" onclick="setSelectValueEnsure('clVer','${escJs(v)}')">${esc(v)}</button>`
       ).join("");
     } else {
       wrap.innerHTML = `<span style="font-size:12px;color:var(--muted)">暂未安装本地原版客户端，点上方按钮会自动下载。</span>`;
@@ -1649,7 +1688,7 @@ async function pollClientState() {
       const box = document.getElementById("clConsoleBox");
       for (const item of cs.logs) {
         const div = document.createElement("div");
-        div.className = "log-" + (item.l || "normal");
+        div.className = "log-line " + (item.l || "normal");
         div.textContent = item.t;
         box.appendChild(div);
       }
@@ -1779,11 +1818,11 @@ function renderState(s, resetLogs) {
         <span class="chip">${i.offline_mode ? "支持离线" : "正版验证"}</span>
       </div>
       <div class="save-actions">
-        <button class="btn btn-sm btn-primary" onclick="enterAndStart('${esc(i.key)}')">${i.running ? "进入控制台" : "启动"}</button>
-        ${i.running ? `<button class="btn btn-sm btn-danger" onclick="stopKey('${esc(i.key)}')">关服</button>` : ""}
-        <button class="btn btn-sm" onclick="backupKey('${esc(i.key)}')">备份</button>
-        <button class="btn btn-sm" onclick="openDirKey('${esc(i.key)}')">目录</button>
-        <button class="btn btn-sm btn-danger" onclick="askDelete('${esc(i.key)}','${esc(i.name)}')">删除</button>
+        <button class="btn btn-sm btn-primary" onclick="enterAndStart('${escJs(i.key)}')">${i.running ? "进入控制台" : "启动"}</button>
+        ${i.running ? `<button class="btn btn-sm btn-danger" onclick="stopKey('${escJs(i.key)}')">关服</button>` : ""}
+        <button class="btn btn-sm" onclick="backupKey('${escJs(i.key)}')">备份</button>
+        <button class="btn btn-sm" onclick="openDirKey('${escJs(i.key)}')">目录</button>
+        <button class="btn btn-sm btn-danger" onclick="askDelete('${escJs(i.key)}','${escJs(i.name)}')">删除</button>
       </div>
     </div>`).join("") : `<div class="card" style="color:var(--dim)">还没有存档，点击右上角 <b>「+ 新建存档」</b> 或 <b>「自动扫描存档/核心」</b> 开始吧！</div>`;
   if (grid.dataset.hash !== gHtml) { grid.innerHTML = gHtml; grid.dataset.hash = gHtml; }
@@ -1829,7 +1868,9 @@ async function refreshNet() { await api().refresh_network(STATE?.cur_port || 255
 async function allowFw() { await api().allow_firewall(STATE?.cur_port || 25565); toast("请在系统弹窗中点击「是」授权放行", "warn"); }
 async function openRadmin() {
   const r = await api().open_or_download_radmin();
-  toast(r.mode === "local" ? `已启动本地安装包：${r.name}` : "已打开 Radmin VPN 官网");
+  if (r.mode === "installed") toast("已打开本机 Radmin VPN");
+  else if (r.mode === "local") toast(`已启动本地安装包：${r.name}`);
+  else toast("已打开 Radmin VPN 官网");
 }
 async function refreshPlayers() { await api().send_command("list"); toast("正在刷新在线玩家列表..."); }
 async function doOp(isAdd) {
@@ -1954,10 +1995,10 @@ async function openScanModal() {
   document.getElementById("scanSummary").textContent = `扫描完成：发现 ${r.roots.length} 个存档目录、${r.jars.length} 个 server.jar 核心`;
   let html = "";
   for (const root of r.roots) {
-    html += `<div class="java-item" style="justify-content:space-between"><span style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis">${esc(root)}</span><button class="btn btn-sm btn-primary" onclick="applyScanRoot('${esc(root).replace(/\\/g,'\\\\')}')">加载存档</button></div>`;
+    html += `<div class="java-item" style="justify-content:space-between"><span style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis">${esc(root)}</span><button class="btn btn-sm btn-primary" onclick="applyScanRoot('${escJs(root)}')">加载存档</button></div>`;
   }
   for (const jar of r.jars) {
-    html += `<div class="java-item" style="justify-content:space-between"><span style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis">${esc(jar)}</span><button class="btn btn-sm btn-blue" onclick="applyScanJar('${esc(jar).replace(/\\/g,'\\\\')}')">选用核心</button></div>`;
+    html += `<div class="java-item" style="justify-content:space-between"><span style="font-family:var(--mono);overflow:hidden;text-overflow:ellipsis">${esc(jar)}</span><button class="btn btn-sm btn-blue" onclick="applyScanJar('${escJs(jar)}')">选用核心</button></div>`;
   }
   document.getElementById("scanResults").innerHTML = html || `<div style="color:var(--muted);font-size:12.5px">未发现已有服务端存档或 server.jar。</div>`;
 }

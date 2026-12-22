@@ -280,18 +280,8 @@ class ClientManager:
                     return int(meta["javaVersion"].get("majorVersion", 21))
             except Exception:
                 pass
-        # 3. 最后兜底：按版本号规律估算
-        m = re.match(r"^(\d+)\.(\d+)", version)
-        if m:
-            maj, mino = int(m.group(1)), int(m.group(2))
-            if maj >= 26:
-                return 25
-            if maj == 1:
-                if mino >= 21:
-                    return 21
-                if mino >= 17:
-                    return 17
-        return 8
+        # 3. 最后兜底：按版本号规律精确估算
+        return core.guess_required_java_major(version)
 
     def _ensure_java(self, req_major: int, custom_java: str) -> str:
         if custom_java and Path(custom_java).is_file():
@@ -433,6 +423,8 @@ class ClientManager:
                         return "正在下载音效与材质资源…", "正在下载音效与材质资源…"
                     if "extract" in low:
                         return "正在解压本地组件…", "正在解压本地组件…"
+                    if "installation complete" in low:
+                        return "客户端文件准备完成…", ""
                     if low.startswith("download ") and s.lower().endswith(".jar"):
                         fn = s[9:].strip()
                         return f"正在下载核心 {fn}…", f"正在下载核心 {fn}…"
@@ -484,7 +476,19 @@ class ClientManager:
                 orig_helper_dl = _mll_helper.download_file
                 orig_install_libs = _mll_install.install_libraries
                 orig_install_assets = _mll_install.install_assets
+                orig_install_jvm = _mll_install.install_jvm_runtime
                 tls = threading.local()
+                path_locks: dict[str, threading.Lock] = {}
+                path_locks_guard = threading.Lock()
+
+                def _get_path_lock(p: str) -> threading.Lock:
+                    key = os.path.normcase(os.path.abspath(p))
+                    with path_locks_guard:
+                        lk = path_locks.get(key)
+                        if lk is None:
+                            lk = threading.Lock()
+                            path_locks[key] = lk
+                        return lk
 
                 def _get_session():
                     sess = getattr(tls, "session", None)
@@ -503,7 +507,7 @@ class ClientManager:
                             h.update(chunk)
                     return h.hexdigest()
 
-                def _single_fetch(cu: str, path: str, sha1=None, lzma_compressed=False) -> bool:
+                def _single_fetch(cu: str, path: str, sha1=None, lzma_compressed=False, has_alt=False) -> bool:
                     # 主客户端核心（如 1.20.1.jar）启用 32 线程并发 Range 分段下载，不浪费探测小库文件
                     tmp_p = f"{path}.part.{threading.get_ident()}"
                     if not lzma_compressed and os.path.basename(path) == f"{version}.jar":
@@ -515,6 +519,7 @@ class ClientManager:
                                 log_cb=lambda m: self._log(m, "info"),
                                 timeout=25,
                                 workers=32,
+                                slow_abort_mb=1.0 if has_alt else 0.0,
                             )
                             if used_p:
                                 if sha1:
@@ -523,17 +528,15 @@ class ClientManager:
                                         raise RuntimeError(f"SHA1 mismatch for {cu}")
                                 os.replace(tmp_p, path)
                                 return True
-                        except Exception as ex:
+                        except Exception:
                             try:
                                 if os.path.exists(tmp_p):
                                     os.remove(tmp_p)
                             except OSError:
                                 pass
-                            # 若探测阶段已明确失败（超时/SSL/限流），直接抛给上层秒切备用源，不再单流重撞同一坏链
-                            err_s = str(ex)
-                            if "探测失败" in err_s or "限流" in err_s or "404" in err_s:
-                                raise
-                            # 仅并发传输中断时回退下方单流下载
+                            # 并发下载探测/传输异常或低速中止时，直接抛给上层秒切备用源，避免单流继续死磕坏链
+                            raise
+                        # 仅当源正常响应但不支持 Range（返回 False）时回退下方单流下载
 
                     sess = _get_session()
                     r = sess.get(
@@ -571,42 +574,52 @@ class ClientManager:
                     finally:
                         r.close()
 
-                def _mirrored_dl(url, path, callback={}, sha1=None, lzma_compressed=False, session=None, minecraft_directory=None, overwrite=False):
+                def _mirrored_dl(url, path, callback=None, sha1=None, lzma_compressed=False, session=None, minecraft_directory=None, overwrite=False):
+                    if callback is None:
+                        callback = {}
                     if minecraft_directory is not None:
                         _mll_helper.check_path_inside_minecraft_directory(minecraft_directory, path)
-                    if os.path.isfile(path) and not overwrite:
-                        if sha1 is None:
-                            return False
-                        try:
-                            if _sha1_file(path).lower() == sha1.lower():
+                    with _get_path_lock(path):
+                        if os.path.isfile(path) and not overwrite:
+                            if sha1 is None:
                                 return False
-                        except Exception:
-                            pass
-                    parent_dir = os.path.dirname(path)
-                    if parent_dir:
-                        os.makedirs(parent_dir, exist_ok=True)
-                    callback.get("setStatus", lambda *_: None)("Download " + os.path.basename(path))
+                            try:
+                                if _sha1_file(path).lower() == sha1.lower():
+                                    return False
+                            except Exception:
+                                pass
+                        parent_dir = os.path.dirname(path)
+                        if parent_dir:
+                            os.makedirs(parent_dir, exist_ok=True)
+                        callback.get("setStatus", lambda *_: None)("Download " + os.path.basename(path))
 
-                    if mode == "official":
-                        order = ("mojang",)
-                    elif mode == "mirror":
-                        order = ("bmclapi",)
-                    else:
-                        order = (chosen_key, "bmclapi", "mojang")
-                    candidates = []
-                    for alt in order:
-                        au = _rewrite_url(url, alt)
-                        if au not in candidates:
-                            candidates.append(au)
-                    last_exc = None
-                    for cu in candidates:
-                        try:
-                            return _single_fetch(cu, path, sha1=sha1, lzma_compressed=bool(lzma_compressed))
-                        except Exception as ex:
-                            last_exc = ex
-                    if last_exc is not None:
-                        raise last_exc
-                    raise RuntimeError(f"下载失败：{url}")
+                        if mode == "official":
+                            order = ("mojang",)
+                        elif mode == "mirror":
+                            order = ("bmclapi",)
+                        else:
+                            order = (chosen_key, "bmclapi", "mojang")
+                        candidates = []
+                        for alt in order:
+                            au = _rewrite_url(url, alt)
+                            if au not in candidates:
+                                candidates.append(au)
+                        last_exc = None
+                        for idx_c, cu in enumerate(candidates):
+                            has_alt = idx_c < len(candidates) - 1
+                            try:
+                                return _single_fetch(
+                                    cu,
+                                    path,
+                                    sha1=sha1,
+                                    lzma_compressed=bool(lzma_compressed),
+                                    has_alt=has_alt,
+                                )
+                            except Exception as ex:
+                                last_exc = ex
+                        if last_exc is not None:
+                            raise last_exc
+                        raise RuntimeError(f"下载失败：{url}")
 
                 # 提升并发线程数到 32，大幅加快 3000+ 资源与运行库文件下载速度
                 def _fast_libs(id, libraries, path, callback, max_workers=None):
@@ -646,10 +659,12 @@ class ClientManager:
                             except Exception:
                                 continue
 
+                # 跳过 mll 内置的无超时直连 Mojang JVM 下载（统一由下方 _ensure_java 复用本机或国内镜像便携版 JRE）
                 _mll_helper.download_file = _mirrored_dl
                 _mll_install.download_file = _mirrored_dl
                 _mll_install.install_libraries = _fast_libs
                 _mll_install.install_assets = _fast_assets
+                _mll_install.install_jvm_runtime = lambda *a, **kw: None
                 try:
                     cb_dict = {
                         "setStatus": set_status,
@@ -667,6 +682,7 @@ class ClientManager:
                     _mll_install.download_file = orig_dl
                     _mll_install.install_libraries = orig_install_libs
                     _mll_install.install_assets = orig_install_assets
+                    _mll_install.install_jvm_runtime = orig_install_jvm
                 self._log(f"[成功] MC {version} 客户端文件下载完成！", "ok")
 
             # 2. 匹配或自动下载对应版本 Java
@@ -687,7 +703,7 @@ class ClientManager:
                 "executablePath": java_exe,
                 "gameDirectory": mc_dir_str,
                 "launcherName": "MCQuickServer",
-                "launcherVersion": "3.5",
+                "launcherVersion": "1.1",
                 "jvmArguments": [f"-Xmx{mem_gb}G", f"-Xms{min(1, mem_gb)}G"],
             }
 
