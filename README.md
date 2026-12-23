@@ -2,7 +2,22 @@
 
 面向 Windows 的 **Minecraft Java 版原版一键开服与离线联机工具**，适配 **Radmin VPN** 虚拟局域网，帮房主和朋友省去繁琐的命令行、Java 环境配置和端口映射折腾。
 
-> 当前版本：**v1.2**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.3.0**（仅支持 Windows 10 / 11，64 位）
+
+## v1.3.0 新功能
+
+- **启动器更新**　启动后在后台查询 GitHub Releases 的最新正式版，可在「设置与工具」关闭、手动检查或跳过。点击下载后，程序会核对发布附件大小与 SHA-256，并单独保存到用户目录的 Downloads/MC-Quick-Server。安全关服、退出旧版后再运行新版。若需回退，关闭新版再打开保留的旧程序。更新不替换服务器核心。
+- **服务器监控**　控制台每两秒采样当前 Java 进程的 CPU、内存、运行时长和已知在线人数。CPU 按整机归一化，进程工作集含堆外内存，可能超过 Java 堆上限。世界大小每分钟统计一次，仅统计 world。人数来自服务端日志，可点刷新更新名单。
+- **TPS 测量**　开服完成后点「测量」。启动器间隔约五秒发送两次 time query gametime，用返回的游戏刻差除以实际间隔。计数不支持、响应超时或无法解析英文回显时显示暂无数据。测量值保留一分钟。
+- **自动内存**　新服和客户端可选择自动分配。启动时结合物理内存、当前可用量、已启动实例的分配和游戏版本估算。已有服务器沿用原配置，手动选择优先。
+- **联机指南与诊断**　首次设置后显示指南，控制台可重新打开。房主在联机设置运行本机体检，朋友在启动游戏页面填写地址、版本和角色名后点进服检测。状态查询不代表一定能登录，远程名单可能不完整。
+- **系统托盘**　标题栏下箭头可隐藏到托盘。点击托盘图标恢复，右键可安全关服并退出。联机仍使用原有局域网或 Radmin VPN。
+
+## v1.2.1 存档与升级说明
+
+- 删除服务器时，已有备份会移至数据目录的 `backups/<服务器名>_<唯一编号>/`。要恢复，先新建服务器，再把 ZIP 复制到该服务器的 `backups` 目录，在回档页选择它。
+- 回档前先解压检查，再创建保护备份。请预留解压和备份所需的磁盘空间。
+- 更换数据目录前，请先关闭游戏和服务器并等待后台任务完成。启动客户端时会校验文件，按需补齐下载。
 
 ## 主要功能
 
@@ -18,14 +33,14 @@
   - 定时自动热备份（可按间隔与保留份数自动清理旧包）+ **一键安全回档**（回档前自动关服留底防翻车）；
   - **13 类离线崩溃智能诊断横幅 + 一键自愈修复**（自动换空闲端口、恢复 Java、调内存、清残留锁、修损坏 JSON 等）；
   - 内置一键联机体检、导入本地存档（自动备份旧存档）、安全关服（`stop`）、在线玩家 OP 管理、中文指令补全与排错报告导出；
-  - 自动关闭 `MC 26.x` 默认开启的 `white-list` 白名单，防止朋友被误拦。
+- 新建配置默认关闭白名单，更新已有配置时保留房主的白名单选择。
 
 ## 快速使用（3 步联机）
 
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.2.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.3.0.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -47,7 +62,7 @@ pip install -r requirements.txt
 python mc_webview_app.py
 
 # 3. 打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --exclude-module=PIL --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.2" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.3.0" mc_webview_app.py
 ```
 
 ## 文件说明

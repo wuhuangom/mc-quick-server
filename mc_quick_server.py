@@ -1423,9 +1423,9 @@ def update_server_properties(
     kv: dict[str, str] = {
         "server-port": str(port),
         "online-mode": "true" if online_mode else "false",
-        "white-list": "false",
-        "enforce-whitelist": "false",
     }
+    if not props_path.exists() or not lines:
+        kv.update({"white-list": "false", "enforce-whitelist": "false"})
     if extra_props:
         if "difficulty" in extra_props and extra_props["difficulty"] in ("peaceful", "easy", "normal", "hard"):
             kv["difficulty"] = str(extra_props["difficulty"])

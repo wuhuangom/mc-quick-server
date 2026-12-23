@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.2</title>
+<title>MC 原版一键开服器 v1.3.0</title>
 <style>
   :root {
     --bg: #070b14;
@@ -542,6 +542,19 @@
   }
   .java-ver { padding: 2px 8px; border-radius: 6px; background: var(--blue-soft); color: #7dd3fc; font-weight: 700; font-family: var(--mono); }
 
+  #page-console { overflow-y:auto; }
+  .metrics { display:grid; grid-template-columns: 1fr 1.45fr 1fr 1.2fr 1fr 1.1fr; margin-bottom:12px; padding:10px 0; flex-shrink:0; }
+  .metrics > div { padding:0 12px; border-right:1px solid var(--border); min-width:0; }
+  .metrics > div:last-child {border:0}
+  .metrics small, .feature-sub {color:var(--dim); font-size:11.5px;line-height:1.6}
+  .metrics b {display:block; margin-top:2px; font-size:14px; font-variant-numeric:tabular-nums; white-space:nowrap}
+  .meter {height:3px; margin-top:6px; border-radius:6px;background:var(--inset);overflow:hidden}
+  .meter i {display:block; height:100%; width:0; background:var(--emerald);transition:width .3s}
+  .feature-row {display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  .guide-step {border-radius:10px;background:var(--inset);padding:12px;line-height:1.7;font-size:13px}
+  .feature-modal {width:530px;max-height:85vh;overflow:auto}
+  .feature-modal .modal-foot {flex-wrap:wrap}
+  @media(max-width:1080px){.metrics > div{padding:0 7px}.metrics b{font-size:12px}}
   /* ---------- Modal 弹窗 ---------- */
   .modal-mask {
     display: none;
@@ -858,7 +871,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.2</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.3.0</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -871,9 +884,12 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span id="tbTitleText">MC 原版一键开服器 v1.2</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.3.0</span>
   </div>
   <div class="tb-controls">
+    <button class="tb-btn" title="最小化到系统托盘" aria-label="最小化到系统托盘" onclick="hideInTray()">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 10v3h10v-3M8 2v8M5 7l3 3 3-3"/></svg>
+    </button>
     <button class="tb-btn" title="最小化" onclick="api().win_minimize()">
       <svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4"><line x1="1" y1="6" x2="11" y2="6"/></svg>
     </button>
@@ -902,7 +918,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub" id="brandVerText">v1.2 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.3.0 完整版</div>
       </div>
     </div>
 
@@ -953,7 +969,7 @@
     <section class="page active" id="page-console">
       <div class="page-header">
         <div>
-          <div class="page-title">服务器控制台</div>
+          <div class="page-title">服务器控制台 <button class="btn btn-sm" onclick="showGuide()">联机指南</button></div>
           <div class="page-desc" id="consoleSub">选择或新建存档后，一键自动测速下载并启动原版服务器</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
@@ -997,6 +1013,14 @@
         </div>
       </div>
 
+      <div class="card metrics" id="metrics">
+        <div title="服务器 Java 进程占整机 CPU 的比例"><small>CPU</small><b id="cpuMetric">—</b><div class="meter"><i id="cpuMeter"></i></div></div>
+        <div title="当前进程工作集 / 配置的 Java 堆上限，工作集包含堆外内存"><small>进程内存 / 堆上限</small><b id="ramMetric">—</b><div class="meter"><i id="ramMeter"></i></div></div>
+        <div><small>在线 / 上限</small><b id="playersMetric">—</b></div>
+        <div><small>运行时长</small><b id="uptimeMetric">—</b></div>
+        <div title="仅统计 world 文件夹，每分钟刷新"><small>世界大小</small><b id="worldMetric">—</b></div>
+        <div title="按两次游戏刻计数测量约 5 秒内的平均 TPS"><small>TPS</small> <button class="btn btn-sm" style="padding:0 5px;font-size:11px" id="tpsBtn" onclick="sampleTPS()" disabled>测量</button><b id="tpsMetric">—</b></div>
+      </div>
       <!-- 主操作条 -->
       <div class="action-bar">
         <button class="btn btn-primary btn-lg" id="btnStart" onclick="startActive()">
@@ -1261,7 +1285,7 @@
             </div>
             <div>
               <label style="font-size:12px;color:var(--dim);display:block;margin-bottom:5px">MC 原版版本号（自动拉取镜像）</label>
-              <select class="select mono" id="clVer">
+              <select class="select mono" id="clVer" onchange="refreshMemory()">
                 <option value="26.4.1">26.4.1</option>
                 <option value="1.21.11">1.21.11</option>
                 <option value="1.21.4">1.21.4</option>
@@ -1295,11 +1319,13 @@
               <input class="input mono" id="clJoinAddr" style="width:190px;padding:6px 10px" placeholder="127.0.0.1:25565" />
             </label>
             <div style="display:flex;gap:8px">
+              <button class="btn btn-blue" id="joinTest" onclick="testJoin()">进服检测</button>
               <button class="btn btn-primary" id="clLaunchBtn" style="padding:10px 22px;font-size:13.5px" onclick="launchClient()">▶ 一键下载并启动游戏</button>
               <button class="btn btn-danger" id="clStopBtn" style="display:none" onclick="stopClient()">关闭游戏</button>
             </div>
           </div>
 
+          <div id="joinResults" style="display:flex;flex-direction:column;gap:6px;font-size:12px;margin-top:8px"></div>
           <div style="margin-top:14px">
             <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--dim);margin-bottom:6px">
               <span id="clProgText">就绪</span>
@@ -1338,6 +1364,21 @@
         </div>
       </div>
       <div class="page-scroll" style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div class="feature-row">
+            <div><strong style="font-size:15px">启动器更新</strong> <span class="chip" id="currentBuild"></span>
+              <div class="feature-sub" role="status" id="checkStatus">通过 GitHub Releases 检查正式版</div></div>
+            <div style="display:flex;gap:8px"><button class="btn btn-sm" onclick="api().open_releases()">发布页</button>
+            <button class="btn btn-blue" id="checkBtn" onclick="checkBuild(true)">检查更新</button></div>
+          </div>
+          <label class="toggle-row" style="margin-top:10px;cursor:pointer"><span>启动时自动检查更新</span>
+            <span class="switch"><input type="checkbox" id="autoUpdate" onchange="saveUpdatePrefs()"><span class="slider"></span></span></label>
+        </div>
+        <div class="card">
+          <div class="feature-row"><strong style="font-size:15px">内存分配</strong><button class="btn btn-sm" onclick="refreshMemory()">重新评估</button></div>
+          <div class="feature-sub" id="ramAdvice" style="margin-top:7px"></div>
+          <div class="feature-sub">在新建存档和启动游戏时选择「自动」。已有服务器保留原配置。</div>
+        </div>
         <div class="card">
           <div style="font-size:14.5px;font-weight:700;margin-bottom:8px">版本下载源</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1389,6 +1430,25 @@
   </main>
 </div>
 
+<div class="modal-mask" id="updateModal"><div class="modal feature-modal">
+  <div class="modal-title" id="newBuild"></div>
+  <div class="guide-step" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto" id="buildNotes"></div>
+  <div class="modal-desc" id="downloadStatus"></div>
+  <div class="modal-foot"><button class="btn" id="skipBtn" onclick="skipBuild()">跳过此版</button>
+    <button class="btn" onclick="closeModal('updateModal')">稍后</button>
+    <button class="btn btn-primary" id="fetchBtn" onclick="downloadBuild()">下载新版</button></div>
+</div></div>
+<div class="modal-mask" id="guideModal"><div class="modal feature-modal">
+  <div class="modal-title">第一次联机</div>
+  <div class="guide-step"><strong>1　一起准备网络</strong><br>异地联机时，房主和朋友先加入同一个 Radmin VPN 房间。同一局域网可直接使用房主的局域网地址。</div>
+  <div class="guide-step"><strong>2　房主创建世界</strong><br>新建存档，选原版版本和自动内存。等待控制台显示开服成功，再到「启动游戏」复制联机口令给朋友。离线模式仅用于可信好友。</div>
+  <div class="guide-step"><strong>3　朋友加入游戏</strong><br>在「启动游戏」粘贴口令，选不同的角色名，点「进服检测」核对版本、地址和重名情况，再启动游戏。</div>
+  <div class="feature-sub">连不上时，房主可在「联机设置」运行体检。结束游戏前请使用安全关服。</div>
+  <div class="modal-foot"><button class="btn" onclick="closeModal('guideModal')">关闭</button>
+  <button class="btn" onclick="closeModal('guideModal');switchPage('network')">联机设置</button>
+  <button class="btn btn-blue" onclick="closeModal('guideModal');switchPage('client')">我是朋友</button>
+  <button class="btn btn-primary" onclick="closeModal('guideModal');openNewModal()">我是房主</button></div>
+</div></div>
 <!-- 新建存档 Modal -->
 <div class="modal-mask" id="newModal">
   <div class="modal">
@@ -1400,13 +1460,14 @@
     <div class="form-row">
       <div class="field">
         <label>MC 原版版本</label>
-        <select class="select" id="nmVersion"></select>
+        <select class="select" id="nmVersion" onchange="refreshMemory()"></select>
       </div>
       <div class="field">
         <label>分配内存 (GB)</label>
         <select class="select" id="nmMem">
+          <option value="0" id="nmAuto" selected>自动分配</option>
           <option value="2">2 GB</option>
-          <option value="4" selected>4 GB</option>
+          <option value="4">4 GB</option>
           <option value="6">6 GB</option>
           <option value="8">8 GB</option>
           <option value="12">12 GB</option>
@@ -1565,6 +1626,8 @@ function switchPage(id) {
   document.querySelector(`.nav-btn[data-page="${id}"]`).classList.add("active");
   hidePopup();
   if (id === "settings") loadJavas();
+  if (id === "client" || id === "settings") refreshMemory();
+  if (id === "console") refreshMetrics();
   if (id === "rules") loadRulesPage();
 }
 
@@ -1612,12 +1675,131 @@ function hideBootLoader() {
   setTimeout(() => { el.style.display = "none"; }, 300);
 }
 
+const el = id => document.getElementById(id);
+let releaseInfo, downloading = false, measuring = false, metricsBusy = false, monitorId = "";
+const showGuide = () => el("guideModal").classList.add("show");
+async function hideInTray() {
+  const r = await api().minimize_to_tray();
+  if (!r.ok) toast("托盘启动失败，请使用普通最小化", "warn");
+}
+async function saveUpdatePrefs(skip = "") {
+  INIT.skip_version = skip;
+  INIT.auto_update = el("autoUpdate").checked;
+  await api().update_preferences(INIT.auto_update, skip);
+}
+async function skipBuild() {
+  await saveUpdatePrefs(releaseInfo.latest);
+  closeModal("updateModal");
+  el("checkStatus").textContent = "已跳过 " + releaseInfo.latest + "，可手动检查";
+}
+async function checkBuild(manual) {
+  if (downloading || el("checkBtn").disabled || (!manual && !el("autoUpdate").checked)) return;
+  const status = el("checkStatus");
+  el("checkBtn").disabled = true;
+  status.textContent = "正在检查 GitHub 正式版…";
+  try {
+    const r = await api().check_update();
+    if (!r.ok) { status.textContent = r.error; return; }
+    const stamp = new Date().toLocaleTimeString("zh-CN", {hour:"2-digit",minute:"2-digit"});
+    status.textContent = (r.newer ? "发现新版 " : "暂无更新 · 线上版本 ") + r.latest + " · " + stamp;
+    if (!r.newer || (!manual && (!el("autoUpdate").checked || r.latest === INIT.skip_version))) return;
+    releaseInfo = r;
+    el("newBuild").textContent = "新版可用　" + INIT.version + " → " + r.latest;
+    el("buildNotes").textContent = r.notes || "发布者未填写更新说明。";
+    el("downloadStatus").textContent = r.ready ? "下载到「下载 / MC-Quick-Server」，校验后打开目录。请安全关服并退出旧版，再双击新程序。旧版会保留。" : "暂无可校验的 EXE 附件，请查看正式发布页。";
+    el("fetchBtn").textContent = r.ready ? "下载新版 · " + (r.size / 1048576).toFixed(1) + " MB" : "打开发布页";
+    if (manual || !document.querySelector(".modal-mask.show")) el("updateModal").classList.add("show");
+    else toast("发现新版 " + r.latest + "，可在设置与工具中查看");
+  } catch (e) { status.textContent = "检查失败，请稍后重试"; }
+  finally { el("checkBtn").disabled = false; }
+}
+async function downloadBuild() {
+  if (!releaseInfo.ready) return api().open_releases();
+  downloading = el("fetchBtn").disabled = el("skipBtn").disabled = true;
+  el("downloadStatus").textContent = "正在下载并校验，请勿退出启动器…";
+  try {
+    const r = await api().download_update(releaseInfo.latest);
+    const msg = r.ok ? "校验通过，已保存至 " + r.path + "。请安全关服并退出旧版后启动新版。" : r.error;
+    el("downloadStatus").textContent = el("checkStatus").textContent = msg;
+    toast(r.ok ? "下载校验通过" : "下载失败", r.ok ? "ok" : "err");
+  } catch(e) { el("downloadStatus").textContent = "下载失败，请稍后重试"; }
+  finally { downloading = el("fetchBtn").disabled = el("skipBtn").disabled = false; }
+}
+function meter(id, pct) {
+  const bar = el(id);
+  bar.style.width = Math.min(100,pct || 0) + "%";
+  bar.style.background = pct >= 90 ? "#f59e0b" : "var(--emerald)";
+}
+async function refreshMetrics() {
+  if (metricsBusy || currentPageId !== "console") return;
+  metricsBusy = true;
+  try {
+    const m = await api().server_metrics();
+    if (m.key !== STATE?.active_key) return;
+    const id = m.key + "/" + m.pid;
+    if (id !== monitorId) { monitorId = id; el("tpsMetric").textContent = "—"; }
+    if (Number(el("tpsMetric").dataset.expires || Infinity) < Date.now() && !measuring) {
+      el("tpsMetric").textContent = "—";
+      el("tpsMetric").title = "请重新测量";
+    }
+    el("tpsBtn").disabled = !m.ready || measuring;
+    el("cpuMetric").textContent = m.cpu == null ? "—" : m.cpu.toFixed(1) + "%";
+    meter("cpuMeter", m.cpu);
+    const gb = m.rss / 1073741824;
+    el("ramMetric").textContent = !m.key ? "—" : (m.rss ? gb.toFixed(2) : "—") + " / " + m.heap + " GB";
+    meter("ramMeter", gb * 100 / m.heap);
+    el("playersMetric").textContent = !m.key ? "—" : (m.pid ? m.players : "—") + " / " + m.maximum;
+    const t = m.uptime;
+    el("uptimeMetric").textContent = t == null ? "—" : [Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(n => String(n).padStart(2,"0")).join(":");
+    el("worldMetric").textContent = m.world == null ? "—" : m.world >= 1073741824 ? (m.world/1073741824).toFixed(2)+" GB" : (m.world/1048576).toFixed(1)+" MB";
+  } finally { metricsBusy = false; }
+}
+async function sampleTPS() {
+  const id = monitorId;
+  measuring = el("tpsBtn").disabled = true;
+  el("tpsMetric").textContent = "采样中…";
+  try {
+    const r = await api().sample_tps(STATE.active_key);
+    if (monitorId === id) {
+      el("tpsMetric").textContent = r.ok ? r.tps.toFixed(2) : "暂无数据";
+      el("tpsMetric").dataset.expires = Date.now() + 60000;
+      el("tpsMetric").title = r.ok ? "采样时间 " + new Date().toLocaleTimeString() : r.error;
+      if (!r.ok) toast(r.error, "warn");
+    }
+  } finally { measuring = false; refreshMetrics(); }
+}
+async function refreshMemory() {
+  const server = el("newModal").classList.contains("show") || currentPageId === "console";
+  const p = await api().memory_advice(el(server ? "nmVersion" : "clVer").value);
+  el("clMemAutoOpt").textContent = "自动 (" + p.client + " GB)";
+  el("nmAuto").textContent = "自动 (" + p.server + " GB)";
+  el("ramAdvice").textContent = "可用 " + p.available + " / " + p.total + " GB　·　建议新服 " + p.server + " GB，游戏 " + p.client + " GB" + (p.low ? "。可用内存较少，请先关闭其他程序。" : "");
+  if (p.low && currentPageId !== "settings") toast("可用内存较少，建议先关闭其他程序", "warn");
+}
+async function testJoin() {
+  const box = el("joinResults");
+  el("joinTest").disabled = true;
+  box.textContent = "正在向目标服务器查询状态…";
+  try {
+    const r = await api().diagnose_join(el("clJoinAddr").value, el("clVer").value, el("clUser").value);
+    renderChecks(box, r.items);
+  } catch(e) { box.textContent = "查询失败，请检查地址与网络"; }
+  finally { el("joinTest").disabled = false; }
+}
+for (const id of ["clJoinAddr", "clVer", "clUser"]) {
+  el(id).addEventListener("input", () => el("joinResults").replaceChildren());
+}
+
 async function boot() {
   try {
     setTheme(localStorage.getItem("mc_launcher_theme") || "light");
   } catch (e) { setTheme("light"); }
   try {
     INIT = await api().get_init_data();
+    el("autoUpdate").checked = INIT.auto_update;
+    el("currentBuild").textContent = INIT.version;
+    if (!INIT.auto_update) el("checkStatus").textContent = "已关闭启动时检查";
+
     if (INIT.version) {
       const fullTitle = `${INIT.app_name || "MC 原版一键开服器"} ${INIT.version}`;
       document.title = fullTitle;
@@ -1659,6 +1841,9 @@ async function boot() {
     hideBootLoader();
     try { api().notify_ui_ready(); } catch (e) {}
   }
+  refreshMetrics();
+  setInterval(refreshMetrics, 2000);
+  if (INIT?.auto_update) setTimeout(() => checkBuild(false), 1200);
   setInterval(pollState, 320);
   setInterval(pollClientState, 500);
 }
@@ -1737,7 +1922,12 @@ async function runDiagnose() {
   try {
     const r = await api().run_network_diagnose();
     if (!r || !r.items) { box.innerHTML = `<div style="color:#ef4444">体检失败，请重试</div>`; return; }
-    box.innerHTML = r.items.map(it => {
+    renderChecks(box, r.items);
+    toast("联机体检完成");
+  } catch (e) { box.textContent = "体检出错，请稍后重试"; }
+}
+function renderChecks(box, items) {
+    box.innerHTML = items.map(it => {
       const color = it.status === "ok" ? "#059669" : (it.status === "err" ? "#dc2626" : "#d97706");
       const badge = it.status === "ok" ? "通过" : (it.status === "err" ? "异常" : "提示");
       const bg = it.status === "ok" ? "rgba(16,185,129,0.10)" : (it.status === "err" ? "rgba(239,68,68,0.10)" : "rgba(245,158,11,0.12)");
@@ -1750,10 +1940,6 @@ async function runDiagnose() {
         </div>
       </div>`;
     }).join("");
-    toast("联机体检完成");
-  } catch (e) {
-    box.innerHTML = `<div style="color:#ef4444">体检出错：${esc(e)}</div>`;
-  }
 }
 
 async function copyInviteCode() {
@@ -1783,12 +1969,16 @@ async function pasteInviteCode() {
   }
   setSelectValueEnsure("clVer", m[1].trim());
   document.getElementById("clJoinAddr").value = m[2].trim();
+  el("joinResults").replaceChildren();
+  refreshMemory();
   document.getElementById("clAutoJoin").checked = true;
   toast(`已自动填入：版本 ${m[1].trim()}，地址 ${m[2].trim()}！填好名字点启动即可`);
 }
 
 function syncClientWithServer() {
   if (!STATE) return;
+  el("joinResults").replaceChildren();
+  setTimeout(refreshMemory, 0);
   const active = STATE.instances.find(x => x.key === STATE.active_key) || STATE.instances[0];
   if (active && active.version) {
     setSelectValueEnsure("clVer", active.version);
@@ -1842,7 +2032,10 @@ async function openClientDir() {
   if (!r.ok) toast(r.error || "打开失败", "err");
 }
 
+let pollClientStateBusy = false;
 async function pollClientState() {
+  if (pollClientStateBusy) return;
+  pollClientStateBusy = true;
   try {
     if (!clVersionsLoaded && STATE && STATE.versions_count > 0) {
       ensureClientVersions();
@@ -1877,7 +2070,7 @@ async function pollClientState() {
     const details = cs.installed_details || [];
     if (details.length) {
       wrap.innerHTML = details.map(item => {
-        const label = item.mismatch ? `${esc(item.id)}（实际 ${esc(item.actual)}）` : esc(item.id);
+        const label = item.incomplete && !item.mismatch ? esc(item.id) + "（启动时修复）" : item.mismatch ? `${esc(item.id)}（实际 ${esc(item.actual)}）` : esc(item.id);
         const badgeStyle = item.mismatch
           ? "border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#b45309;"
           : "";
@@ -1902,13 +2095,17 @@ async function pollClientState() {
         div.textContent = item.t;
         box.appendChild(div);
       }
+      while (box.childElementCount > 400) box.firstElementChild.remove();
       box.scrollTop = box.scrollHeight;
     }
     clLogCursor = cs.log_total || 0;
-  } catch (e) {}
+  } catch (e) {} finally { pollClientStateBusy = false; }
 }
 
+let pollStateBusy = false;
 async function pollState() {
+  if (pollStateBusy) return;
+  pollStateBusy = true;
   try {
     const s = await api().get_state(logCursor);
     const activeChanged = s.active_key !== lastActiveKey;
@@ -1920,11 +2117,13 @@ async function pollState() {
       return;
     }
     renderState(s, false);
-  } catch (e) {}
+  } catch (e) {} finally { pollStateBusy = false; }
 }
 
 function renderState(s, resetLogs) {
+  const changed = STATE?.active_key !== s.active_key || STATE?.active_running !== s.active_running;
   STATE = s;
+  if (changed) refreshMetrics();
   // 侧边栏运行计数
   const rc = s.running_keys.length;
   const badge = document.getElementById("navRunBadge");
@@ -2027,6 +2226,7 @@ function renderState(s, resetLogs) {
       frag.appendChild(div);
     }
     body.appendChild(frag);
+    while (body.childElementCount > 1000) body.firstElementChild.remove();
     if (atBottom || resetLogs) body.scrollTop = body.scrollHeight;
   }
   logCursor = s.log_total;
@@ -2050,7 +2250,7 @@ function renderState(s, resetLogs) {
         ${i.running ? `<button class="btn btn-sm btn-danger" onclick="stopKey('${escJs(i.key)}')">关服</button>` : ""}
         <button class="btn btn-sm" onclick="backupKey('${escJs(i.key)}')">备份</button>
         <button class="btn btn-sm" onclick="openDirKey('${escJs(i.key)}')">目录</button>
-        <button class="btn btn-sm btn-danger" onclick="askDelete('${escJs(i.key)}','${escJs(i.name)}')">删除</button>
+        <button class="btn btn-sm btn-danger" ${i.running || i.busy ? "disabled" : ""} onclick="askDelete('${escJs(i.key)}','${escJs(i.name)}')">删除</button>
       </div>
     </div>`).join("") : `<div class="card" style="color:var(--dim)">还没有存档，点击右上角 <b>「+ 新建存档」</b> 或 <b>「自动扫描存档/核心」</b> 开始吧！</div>`;
   if (grid.dataset.hash !== gHtml) { grid.innerHTML = gHtml; grid.dataset.hash = gHtml; }
@@ -2070,14 +2270,14 @@ async function enterAndStart(k) {
   switchPage("console");
   const meta = STATE.instances.find(x => x.key === k);
   if (meta && !meta.running) {
-    const res = await api().start_server({ name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
+    const res = await api().start_server({ key: meta.key, auto_mem: meta.auto_mem, name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
     if (!res.ok) toast(res.error, "warn");
   }
 }
 async function startActive() {
   const meta = STATE?.instances?.find(x => x.key === STATE.active_key);
   if (!meta) return openNewModal();
-  const res = await api().start_server({ name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
+  const res = await api().start_server({ key: meta.key, auto_mem: meta.auto_mem, name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
   if (!res.ok) toast(res.error, "warn");
   else toast("已开始启动，请看下方控制台日志");
 }
@@ -2131,6 +2331,7 @@ async function openNewModal() {
   document.getElementById("nmName").value = "";
   await reloadNewModalVersions();
   document.getElementById("newModal").classList.add("show");
+  refreshMemory();
 }
 async function reloadNewModalVersions() {
   const snap = document.getElementById("nmSnap").checked;
@@ -2184,6 +2385,7 @@ async function confirmSetup() {
   const r = await api().confirm_setup_dir(document.getElementById("setupDirInput").value);
   if (!r.ok) return toast(r.error, "err");
   closeModal("setupModal");
+  showGuide();
   toast("欢迎使用！已记住你的设置");
   pollState();
 }
@@ -2191,7 +2393,7 @@ async function changeDataDir() {
   const d = await api().pick_folder(STATE?.data_dir || "");
   if (!d) return;
   const r = await api().confirm_setup_dir(d);
-  if (r.ok) { toast("已更新数据存放位置"); pollState(); } else toast(r.error, "err");
+  if (r.ok) { logCursor = 0; lastActiveKey = null; toast("已更新数据存放位置"); pollState(); } else toast(r.error, "err");
 }
 
 // 本地兜底 & Java 列表
@@ -2230,14 +2432,14 @@ async function openScanModal() {
   }
   document.getElementById("scanResults").innerHTML = html || `<div style="color:var(--muted);font-size:12.5px">未发现已有服务端存档或 server.jar。</div>`;
 }
-async function applyScanRoot(p) { await api().apply_scanned_root(p); closeModal("scanModal"); toast("已加载扫描到的存档目录"); pollState(); }
+async function applyScanRoot(p) { const r = await api().apply_scanned_root(p); if (!r.ok) return toast(r.error,"warn"); logCursor = 0; lastActiveKey = null; closeModal("scanModal"); toast("已加载扫描到的存档目录"); pollState(); }
 async function applyScanJar(p) { await api().use_scanned_jar(p); closeModal("scanModal"); toast("已选用服务端核心"); }
 
 // 删除确认
 function askDelete(k, name) {
   pendingDeleteKey = k;
   pendingDeleteType = "server";
-  document.getElementById("delDesc").textContent = `确定要永久删除「${name}」吗？删除后世界存档无法恢复，建议先备份。`;
+  document.getElementById("delDesc").textContent = `确定要永久删除「${name}」吗？当前世界会永久删除。已有备份将移至数据目录下的 backups 文件夹。`;
   document.getElementById("delModal").classList.add("show");
 }
 async function confirmDelete() {
@@ -2261,7 +2463,7 @@ async function confirmDelete() {
   }
   const r = await api().delete_instance(targetKey);
   closeModal("delModal");
-  if (r.ok) { toast("已删除存档"); logCursor = 0; lastActiveKey = null; pollState(); } else toast(r.error, "warn");
+  if (r.ok) { toast(r.archive ? "已删除存档，备份保留于 " + r.archive : "已删除存档"); logCursor = 0; lastActiveKey = null; pollState(); } else toast(r.error, "warn");
 }
 
 // ---------- 崩溃智能诊断一键自愈 ----------
