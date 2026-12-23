@@ -27,6 +27,8 @@ import socket
 import subprocess
 import sys
 import threading
+import tempfile
+import uuid
 import time
 import urllib.error
 import urllib.parse
@@ -233,13 +235,28 @@ def load_user_config() -> dict:
         return {}
 
 
-def save_user_config(cfg: dict) -> None:
-    p = user_config_path()
+_config_lock = threading.Lock()
+
+
+def atomic_text(path: Path, content: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+        temp.write_text(content, encoding="utf-8")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def save_user_config(cfg: dict) -> None:
+    with _config_lock:
+        atomic_text(user_config_path(), json.dumps(cfg, ensure_ascii=False, indent=2))
+
+
+def check_space(folder, needed):
+    free = shutil.disk_usage(folder).free
+    if free < needed + 64 * 1024**2:
+        raise OSError(f"磁盘空间不足，请至少留出 {needed / 1024**2 + 64:.0f} MB")
 
 
 def default_recommended_data_dir() -> Path:
@@ -657,6 +674,7 @@ def _parallel_range_download(
 
     # 预创建等长临时文件
     with tmp_path.open("wb") as f:
+        check_space(tmp_path.parent, total)
         f.truncate(total)
 
     lock = threading.Lock()
@@ -802,7 +820,7 @@ def _parallel_range_download(
         if completed_ok:
             pool.shutdown(wait=True)
         else:
-            pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=True, cancel_futures=True)
         _close_all_sessions()
 
 
@@ -878,6 +896,7 @@ def download_file_with_fallback(
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     total_header = resp.headers.get("Content-Length")
                     total = int(total_header) if total_header and total_header.isdigit() else 0
+                    check_space(tmp_path.parent, total)
                     downloaded = 0
                     start_t = time.time()
                     win_t = start_t
@@ -923,15 +942,17 @@ def download_file_with_fallback(
                                 text = f"已下载 {downloaded / (1024*1024):.1f} MB  {speed_mb:.2f} MB/s"
                             progress_cb(pct, text)
 
+            if stop_flag and stop_flag.is_set():
+                raise RuntimeError("用户取消了下载")
+            if not used_parallel and (not downloaded or (total and downloaded != total)):
+                raise RuntimeError("下载中断，文件长度不完整")
             if expected_sha1:
                 actual = sha1_of_file(tmp_path)
                 if actual.lower() != expected_sha1.lower():
                     tmp_path.unlink(missing_ok=True)
                     raise RuntimeError("文件校验失败 (SHA1 不匹配)，将尝试下一个源")
 
-            if dest.exists():
-                dest.unlink()
-            tmp_path.rename(dest)
+            tmp_path.replace(dest)
             progress_cb(100.0, "下载完成")
             return
         except Exception as e:
@@ -945,6 +966,39 @@ def download_file_with_fallback(
             log_cb(f"[提示] 当前源未完成：{e}")
 
     raise RuntimeError(f"所有下载源均失败：{last_err}")
+
+
+_install_lock = threading.Lock()
+
+
+def install_java(root, major, progress, log, cancel=None):
+    """Share a single verified runtime installation between server and client."""
+    with _install_lock:
+        if cancel and cancel.is_set():
+            raise RuntimeError("部署已取消")
+        existing = pick_best_java(find_local_javas(root), major)
+        if existing:
+            return existing
+        urls = resolve_java_download_urls(major, log)
+        if not urls:
+            raise RuntimeError(f"无法获取 Java {major} 下载地址")
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root.parent, prefix=".mc-jre-") as temp:
+            archive = Path(temp) / "java.zip"
+            stage = Path(temp) / "runtime"
+            download_file_with_fallback(urls, archive, progress, log, timeout=25, stop_flag=cancel)
+            progress(95, f"正在解压 Java {major}...")
+            with zipfile.ZipFile(archive) as zf:
+                check_space(root, sum(i.file_size for i in zf.infolist()))
+                zf.extractall(stage)
+            exe = next(stage.rglob("bin/java.exe"), None)
+            if not exe or parse_java_major(exe) != major:
+                raise RuntimeError(f"Java {major} 安装包不完整或版本不匹配")
+            target = root / f"jre-{major}"
+            if target.exists():
+                target = root / f"jre-{major}-{uuid.uuid4().hex[:8]}"
+            stage.rename(target)
+            return target / exe.relative_to(stage)
 
 
 def parse_java_major(java_exe: Path) -> int | None:
@@ -976,6 +1030,24 @@ def parse_java_major(java_exe: Path) -> int | None:
         return second if first == 1 and second > 0 else first
     except Exception:
         return None
+
+
+def java_binary(exe):
+    """Resolve Windows Java shims before monitoring or terminating the JVM."""
+    exe = Path(exe)
+    if (exe.parent / "server" / "jvm.dll").is_file() or os.name != "nt":
+        return exe
+    try:
+        p = subprocess.run([str(exe), "-XshowSettings:properties", "-version"],
+                           capture_output=True, timeout=6, creationflags=subprocess.CREATE_NO_WINDOW)
+        match = re.search(r"(?m)^\s*java\.home = (.+)$", p.stderr.decode("mbcs", "replace"))
+        if match:
+            actual = Path(match[1].strip()) / "bin" / "java.exe"
+            if actual.is_file():
+                return actual
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return exe
 
 
 def find_local_javas(runtime_root: Path) -> list[tuple[int, Path]]:
@@ -1466,7 +1538,7 @@ def update_server_properties(
     for k, v in kv.items():
         if k not in handled:
             new_lines.append(f"{k}={v}")
-    props_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    atomic_text(props_path, "\n".join(new_lines) + "\n")
 
 
 def write_eula(server_dir: Path) -> None:
@@ -1496,10 +1568,7 @@ def sanitize_instance_name(name: str) -> str:
 
 def write_instance_meta(server_dir: Path, meta: dict) -> None:
     server_dir.mkdir(parents=True, exist_ok=True)
-    (server_dir / "mc_instance.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    atomic_text(server_dir / "mc_instance.json", json.dumps(meta, ensure_ascii=False, indent=2))
 
 
 def read_instance_meta(server_dir: Path) -> dict | None:

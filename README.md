@@ -2,7 +2,16 @@
 
 面向 Windows 的 **Minecraft Java 版原版一键开服与离线联机工具**，适配 **Radmin VPN** 虚拟局域网，帮房主和朋友省去繁琐的命令行、Java 环境配置和端口映射折腾。
 
-> 当前版本：**v1.3.0**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.3.1**（仅支持 Windows 10 / 11，64 位）
+
+## v1.3.1 稳定性更新
+
+- 重复打开同一用户配置下的新版会唤回已有窗口。退出后记住所选存档、普通窗口大小和位置。
+- 服务器运行或部署时，退出前询问确认。备份、回档、客户端准备或更新下载期间暂缓退出。关服超时保留控制台。
+- 修复 Windows Java 入口转发导致的内存读数偏低。客户端与服务器安装同一 Java 时共用安装流程，验证后再启用。
+- 下载、配置保存和世界导入先写入临时位置。导入失败时保留旧世界。官方核心在成功校验并记录后，可在版本详情请求失败时校验本地文件再复用。
+- 数据盘剩余空间低于 3 GB 时提醒。「设置与工具」提供下载残留清理，只清理已知下载目录中的临时分片，请先结束相关任务。
+- 联机继续使用局域网或 Radmin VPN。升级前请安全关服，保留原程序和世界备份。
 
 ## v1.3.0 新功能
 
@@ -40,7 +49,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.3.0.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.3.1.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -62,8 +71,12 @@ pip install -r requirements.txt
 python mc_webview_app.py
 
 # 3. 打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.3.0" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.3.1" mc_webview_app.py
 ```
+
+## 测试
+
+在项目目录执行 `python -m unittest discover -v`。自动化测试使用临时数据目录和本机回环地址，无需启动 Minecraft。
 
 ## 文件说明
 

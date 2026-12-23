@@ -128,3 +128,44 @@ class Monitor:
             except (psutil.Error, OSError):
                 self.process = None
             return result
+
+
+class InstanceGuard:
+    """A per-profile mutex and wake event, released by Windows even after a crash."""
+    def __init__(self, profile):
+        import ctypes
+        from ctypes import wintypes
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel = self.kernel
+        kernel.CreateMutexW.restype = kernel.CreateEventW.restype = wintypes.HANDLE
+        kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        name = "Local\\MCQuickServer-" + hashlib.sha256(str(profile.resolve()).casefold().encode()).hexdigest()[:24]
+        self.event = kernel.CreateEventW(None, False, False, name + "-wake")
+        self.mutex = kernel.CreateMutexW(None, False, name)
+        self.primary = ctypes.get_last_error() != 183
+        if not self.mutex or not self.event:
+            raise ctypes.WinError()
+        if not self.primary:
+            kernel.SetEvent(self.event)
+
+    def watch(self, wake):
+        while self.kernel.WaitForSingleObject(self.event, 0xffffffff) == 0:
+            wake()
+
+
+def window_bounds(saved, default):
+    if not isinstance(saved, list) or len(saved) != 4 or not all(type(i) is int for i in saved):
+        return default
+    x, y, width, height = saved
+    if not 980 <= width <= 10000 or not 650 <= height <= 10000:
+        return default
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        # Check the title bar rather than the whole window after a display change.
+        scale = ctypes.windll.user32.GetDpiForSystem() / 96
+        point = wintypes.POINT(int((x + width - 60) * scale), int((y + 15) * scale))
+        if not ctypes.windll.user32.MonitorFromPoint(point, 0):
+            return default
+    return x, y, width, height

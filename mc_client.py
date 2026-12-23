@@ -312,40 +312,11 @@ class ClientManager:
         self._log(f"[Java] 未找到 Java {req_major}，正在自动下载便携版 JRE…", "info")
         self.progress_text = f"正在下载 Java {req_major} 运行环境…"
 
-        import shutil
-        import zipfile
-
-        urls = core.resolve_java_download_urls(req_major, lambda m: self._log(m, "info"))
-        if not urls:
-            raise RuntimeError(f"未能获取 Java {req_major} 下载地址，请检查网络或手动指定本地 java.exe")
-
-        runtime_root.mkdir(parents=True, exist_ok=True)
-        zpath = runtime_root / f"jre_{req_major}_win_x64.zip"
-        tdir = runtime_root / f"jre-{req_major}"
-
-        def prog_cb(pct, text):
-            self.progress_pct = max(88.0, min(94.0, 88.0 + pct * 0.06))
+        def progress(pct, text):
+            self.progress_pct = min(94, 88 + pct * .06)
             self.progress_text = f"Java {req_major}: {text}"
 
-        core.download_file_with_fallback(
-            urls,
-            zpath,
-            prog_cb,
-            lambda m: self._log(m, "info"),
-            timeout=25,
-        )
-        self.progress_text = f"正在解压 Java {req_major}…"
-        if tdir.exists():
-            shutil.rmtree(tdir, ignore_errors=True)
-        tdir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(zpath, "r") as zf:
-            zf.extractall(tdir)
-        zpath.unlink(missing_ok=True)
-        exes = list(tdir.rglob("bin/java.exe"))
-        if not exes:
-            raise RuntimeError(f"解压后的 Java {req_major} 目录未找到 bin/java.exe")
-        self._log(f"[成功] 便携版 Java {req_major} 已就绪：{exes[0]}", "ok")
-        return str(exes[0])
+        return str(core.install_java(runtime_root, req_major, progress, self._log))
 
     def _ensure_files(self, version, mc_dir_str):
         # Recheck installed files even after interrupted installations.
@@ -706,7 +677,7 @@ class ClientManager:
             req_java = self._guess_java_major(version)
             self.progress_pct = 90.0
             self.progress_text = f"正在匹配 Java {req_java}…"
-            java_exe = self._ensure_java(req_java, custom_java)
+            java_exe = str(core.java_binary(self._ensure_java(req_java, custom_java)))
 
             # 3. 构造离线启动参数
             self.status = "launching"
@@ -720,7 +691,7 @@ class ClientManager:
                 "executablePath": java_exe,
                 "gameDirectory": mc_dir_str,
                 "launcherName": "MCQuickServer",
-                "launcherVersion": "1.3.0",
+                "launcherVersion": "1.3.1",
                 "jvmArguments": [f"-Xmx{mem_gb}G", f"-Xms{min(1, mem_gb)}G"],
             }
 
@@ -750,7 +721,12 @@ class ClientManager:
 
             def _watch_stderr():
                 try:
-                    raw = proc_ref.stderr.read() if proc_ref.stderr else b""
+                    raw = bytearray()
+                    if proc_ref.stderr:
+                        with proc_ref.stderr as stream:
+                            for chunk in iter(lambda: stream.read(8192), b""):
+                                raw.extend(chunk)
+                                del raw[:-65536]
                     if raw:
                         try:
                             text = raw.decode("utf-8")

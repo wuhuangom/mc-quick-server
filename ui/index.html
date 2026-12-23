@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.3.0</title>
+<title>MC 原版一键开服器 v1.3.1</title>
 <style>
   :root {
     --bg: #070b14;
@@ -871,7 +871,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.3.0</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.3.1</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -884,7 +884,7 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span id="tbTitleText">MC 原版一键开服器 v1.3.0</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.3.1</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" title="最小化到系统托盘" aria-label="最小化到系统托盘" onclick="hideInTray()">
@@ -918,7 +918,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub" id="brandVerText">v1.3.0 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.3.1 完整版</div>
       </div>
     </div>
 
@@ -1394,9 +1394,9 @@
           <div style="display:flex;gap:8px">
             <input class="input mono" id="cfgServerRoot" readonly />
             <button class="btn btn-blue" onclick="changeDataDir()">更换位置</button>
-            <button class="btn" onclick="openDirActive()">打开文件夹</button>
+            <button class="btn" onclick="api().open_data_dir()">打开文件夹</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:8px">存档和自动下载的便携 Java 都会统一放在这里，不会弄乱桌面。</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:8px"><span id="diskFree">正在检查可用空间…</span>　<button class="btn btn-sm" onclick="cleanParts()">清理下载残留</button>　保留存档和备份。</div>
         </div>
 
         <div class="card">
@@ -1625,7 +1625,7 @@ function switchPage(id) {
   document.getElementById("page-" + id).classList.add("active");
   document.querySelector(`.nav-btn[data-page="${id}"]`).classList.add("active");
   hidePopup();
-  if (id === "settings") loadJavas();
+  if (id === "settings") { loadJavas(); refreshDisk(); }
   if (id === "client" || id === "settings") refreshMemory();
   if (id === "console") refreshMetrics();
   if (id === "rules") loadRulesPage();
@@ -1683,12 +1683,19 @@ async function hideInTray() {
   if (!r.ok) toast("托盘启动失败，请使用普通最小化", "warn");
 }
 async function saveUpdatePrefs(skip = "") {
+  const enabled = el("autoUpdate").checked;
+  const result = await api().update_preferences(enabled, skip);
+  if (!result.ok) {
+    el("autoUpdate").checked = INIT.auto_update;
+    toast(result.error, "err");
+    return false;
+  }
   INIT.skip_version = skip;
-  INIT.auto_update = el("autoUpdate").checked;
-  await api().update_preferences(INIT.auto_update, skip);
+  INIT.auto_update = enabled;
+  return true;
 }
 async function skipBuild() {
-  await saveUpdatePrefs(releaseInfo.latest);
+  if (!await saveUpdatePrefs(releaseInfo.latest)) return;
   closeModal("updateModal");
   el("checkStatus").textContent = "已跳过 " + releaseInfo.latest + "，可手动检查";
 }
@@ -1790,6 +1797,18 @@ for (const id of ["clJoinAddr", "clVer", "clUser"]) {
   el(id).addEventListener("input", () => el("joinResults").replaceChildren());
 }
 
+async function refreshDisk(warn = false) {
+  const r = await api().disk_info();
+  el("diskFree").textContent = r.ok ? "可用空间 " + r.free + " GB" : "无法读取磁盘空间";
+  if (warn && r.ok && r.free < 3) toast("磁盘剩余不足 3 GB，请在下载和备份前释放空间", "warn");
+}
+async function cleanParts() {
+  if (!confirm("仅删除本工具在服务器、Java 和客户端目录留下的未完成下载文件。确定清理？")) return;
+  const r = await api().clear_download_cache();
+  if (!r.ok) return toast(r.error, "warn");
+  toast("已清理 " + r.count + " 个文件，释放 " + r.mb + " MB" + (r.failed ? "，跳过 " + r.failed + " 个被占用文件" : ""));
+  refreshDisk();
+}
 async function boot() {
   try {
     setTheme(localStorage.getItem("mc_launcher_theme") || "light");
@@ -1843,6 +1862,7 @@ async function boot() {
   }
   refreshMetrics();
   setInterval(refreshMetrics, 2000);
+  refreshDisk(true);
   if (INIT?.auto_update) setTimeout(() => checkBuild(false), 1200);
   setInterval(pollState, 320);
   setInterval(pollClientState, 500);
@@ -2393,7 +2413,7 @@ async function changeDataDir() {
   const d = await api().pick_folder(STATE?.data_dir || "");
   if (!d) return;
   const r = await api().confirm_setup_dir(d);
-  if (r.ok) { logCursor = 0; lastActiveKey = null; toast("已更新数据存放位置"); pollState(); } else toast(r.error, "err");
+  if (r.ok) { logCursor = 0; lastActiveKey = null; refreshDisk(true); toast("已更新数据存放位置"); pollState(); } else toast(r.error, "err");
 }
 
 // 本地兜底 & Java 列表
