@@ -274,3 +274,75 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(requests.call_count, 2)
             self.assertEqual(obj.read_bytes(), asset)
             self.assertEqual(library.read_bytes(), b"library")
+
+    def test_partial_offline_properties(self):
+        p = self.dir / "server.properties"
+        p.write_text("motd=hello\n#white-list=true\nenforce-whitelist=true\n")
+        for _ in range(2):
+            app.core.update_server_properties(p, 25565, False)
+        lines = p.read_text().splitlines()
+        self.assertEqual(lines.count("white-list=false"), 1)
+        self.assertIn("enforce-whitelist=true", lines)
+        self.assertIn("motd=hello", lines)
+        self.assertIs(app.core.whitelist_setting(p), False)
+
+    def test_keep_explicit_or_online_properties(self):
+        p = self.dir / "server.properties"
+        for line in ("white-list=true", " white-list = true", "white-list: true", "white-list true"):
+            p.write_text(line + "\n")
+            app.core.update_server_properties(p, 25565, False)
+            self.assertTrue(app.core.whitelist_setting(p))
+            self.assertNotIn("white-list=false", p.read_text())
+        p.write_text("online-mode=true\n")
+        app.core.update_server_properties(p, 25565, True)
+        self.assertIsNone(app.core.whitelist_setting(p))
+
+    def test_stopped_whitelist_control(self):
+        p = self.dir / "server.properties"
+        p.write_text("motd=test\nenforce-whitelist=true\nwhite-list=true\n")
+        self.assertTrue(self.api.whitelist_action("demo", "off")["ok"])
+        self.assertFalse(self.api.get_instance_settings()["whitelist"]["enabled"])
+        self.assertTrue(self.api.whitelist_action("demo", "on")["ok"])
+        self.assertTrue(self.api.get_instance_settings()["whitelist"]["enabled"])
+        self.assertIn("enforce-whitelist=true", p.read_text())
+        self.assertIn("motd=test", p.read_text())
+        self.assertFalse(self.api.whitelist_action("demo", "add", "Tester")["ok"])
+
+    def test_whitelist_action_guards(self):
+        self.rt.proc = Mock()
+        self.rt.proc.poll.return_value = None
+        self.rt.alerted.add("done")
+        self.assertFalse(self.api.whitelist_action("other", "off")["ok"])
+        self.assertFalse(self.api.whitelist_action("demo", "add", "bad name")["ok"])
+        self.assertFalse(self.api.whitelist_action("demo", "unknown")["ok"])
+        self.rt.restoring = True
+        self.assertFalse(self.api.whitelist_action("demo", "off")["ok"])
+        self.rt.proc.stdin.write.assert_not_called()
+
+    def test_offline_whitelist_identity_and_removal(self):
+        path = self.dir / "whitelist.json"
+        other = {"name": "Other", "uuid": "110da1e1-f894-4f55-8e32-c24176c369ca"}
+        linked = {"name": "TestUser42", "uuid": "d550b5d6-4d62-4320-9e39-49fcf2be9d52"}
+        path.write_text(json.dumps([other, linked]))
+        app.core.edit_offline_whitelist(path, "TestUser42", True)
+        data = json.loads(path.read_text())
+        self.assertEqual(data[0], other)
+        self.assertEqual(data[1]["uuid"], "15538551-699e-3967-9e12-5256ea9a6a7a")
+        self.assertEqual(json.loads(path.with_suffix(".json.bak").read_text()), [other, linked])
+        app.core.edit_offline_whitelist(path, "TestUser42", False)
+        self.assertEqual(json.loads(path.read_text()), [other])
+
+    def test_bad_whitelist_preserved(self):
+        path = self.dir / "whitelist.json"
+        path.write_text("{broken")
+        with self.assertRaises(ValueError):
+            app.core.edit_offline_whitelist(path, "Player", True)
+        self.assertEqual(path.read_text(), "{broken")
+
+    def test_rejected_player_notice(self):
+        self.rt.proc = Mock()
+        self.rt.proc.poll.return_value = None
+        self.api._log_raw("[Server thread/INFO]: TestUser42 lost connection: You are not white-listed on this server!", "demo")
+        self.assertTrue(self.api.get_state()["whitelist_notice"])
+        self.api._log_raw("[Server thread/INFO]: System chat: Whitelist is now turned off", "demo")
+        self.assertFalse(self.api.get_state()["whitelist_notice"])

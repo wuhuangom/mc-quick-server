@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import gzip
+import json
 import inspect
 import tempfile
 import uuid
@@ -35,7 +36,7 @@ from mc_client import is_valid_username
 from mc_client import ClientManager, get_total_ram_gb, recommended_client_mem_gb
 
 APP_NAME = "MC 原版一键开服器"
-APP_VERSION = "v1.3.1"
+APP_VERSION = "v1.3.2"
 
 
 class AnimatedSplash:
@@ -238,6 +239,7 @@ class ServerRuntime:
         self.server_dir = server_dir
         self.proc: subprocess.Popen | None = None
         self.monitor = features.Monitor()
+        self.whitelist_notice = False
         self.tps_lock = threading.Lock()
         self.deploy_jar = ""
         self.deploy_java = ""
@@ -384,6 +386,10 @@ class BridgeAPI:
         if not rt:
             return
         rt.add_log(clean)
+        if re.search(r"(?:lost connection:|disconnecting ).*(?:not white-?listed|not on the whitelist|白名单)", clean, re.I):
+            rt.whitelist_notice = True
+        elif re.search(r"whitelist is (?:now|already) turned off\s*$", clean, re.I):
+            rt.whitelist_notice = False
         self._inspect_players(clean, rt)
         self._inspect_tips(clean, rt, key)
         self._inspect_errors(clean, rt, key)
@@ -428,6 +434,9 @@ class BridgeAPI:
             self._log("====================================================", key=key)
             # 自动下发用户预设的实时游戏规则（兼容 1.21.11+/26.x snake_case 与旧版 camelCase）
             meta = self.instance_metas.get(key, {})
+            if meta.get("offline_mode", True) and core.whitelist_setting(rt.server_dir / "server.properties"):
+                rt.whitelist_notice = True
+                self._log("[提示] 离线服白名单已开启，若好友无法进入，请在「规则与备份」管理白名单。", key=key)
             rules = meta.get("gamerules")
             ver = str(meta.get("version", ""))
             if isinstance(rules, dict) and rules and rt.proc and rt.proc.stdin:
@@ -1114,6 +1123,8 @@ class BridgeAPI:
         return {
             "active_key": self.active_key,
             "active_running": active_running,
+            "whitelist_ready": bool(active_running and active_rt and "done" in active_rt.alerted),
+            "whitelist_notice": bool(active_running and active_rt and active_rt.whitelist_notice),
             "active_busy": active_busy,
             "running_keys": running_keys,
             "instances": metas_out,
@@ -1364,6 +1375,7 @@ class BridgeAPI:
         if rt.deploy_jar:
             self.custom_target = folder
         rt.deploy_java = self.custom_java
+        rt.whitelist_notice = False
         rt.alerted.clear()
         rt.online_players.clear()
         rt.crash_diag = None
@@ -1684,6 +1696,74 @@ class BridgeAPI:
         meta["path"] = sdir
         self.instance_metas[key] = meta
 
+    @staticmethod
+    def _whitelist_status(rt):
+        path = rt.server_dir / "whitelist.json"
+        names = []
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(data, list):
+                    raise ValueError()
+                names = [row["name"] for row in data if isinstance(row, dict) and isinstance(row.get("name"), str)]
+            except (OSError, ValueError):
+                names = None
+        return {"enabled": core.whitelist_setting(rt.server_dir / "server.properties"),
+                "names": names, "ready": rt.is_running() and "done" in rt.alerted}
+
+    @serialized
+    def whitelist_action(self, key, action, name=""):
+        rt = self.instances.get(key)
+        if not rt or key != self.active_key or key not in self.instance_metas:
+            return {"ok": False, "error": "当前存档已变化，请刷新后再操作"}
+        if action not in ("on", "off", "add", "remove"):
+            return {"ok": False, "error": "不支持的操作"}
+        player = action in ("add", "remove")
+        if player and not re.fullmatch(r"[A-Za-z0-9_]{3,16}", name):
+            return {"ok": False, "error": "请输入 3～16 位英文、数字或下划线角色名"}
+        if self._exiting or rt.busy or rt.restoring or rt.backing_up:
+            return {"ok": False, "error": "请等待当前任务完成后再操作"}
+        offline = bool(self.instance_metas[key].get("offline_mode", True))
+        reload_cursor = None
+        try:
+            if rt.proc is None and not player:
+                core.set_whitelist_setting(rt.server_dir / "server.properties", action == "on")
+            else:
+                if not rt.is_running() or "done" not in rt.alerted or not rt.proc.stdin:
+                    return {"ok": False, "error": "请等待服务器启动完成后再操作"}
+                if offline and player:
+                    core.edit_offline_whitelist(rt.server_dir / "whitelist.json", name, action == "add")
+                    reload_cursor = rt.log_total
+                    command = "whitelist reload"
+                else:
+                    command = "whitelist " + action + ((" " + name) if player else "")
+                rt.proc.stdin.write(command + "\n")
+                rt.proc.stdin.flush()
+                self._log("> " + command, key=key)
+            deadline = time.monotonic() + 2.5
+            while True:
+                status = self._whitelist_status(rt)
+                if player:
+                    entries = status["names"]
+                    present = name in (entries or []) if offline else name.lower() in [n.lower() for n in entries or []]
+                    matched = entries is not None and present == (action == "add")
+                    if reload_cursor is not None:
+                        replies = rt.logs_since(reload_cursor)[0]
+                        matched = matched and any("reloaded the whitelist" in line["t"].lower()
+                                                  or "reloaded the white-list" in line["t"].lower()
+                                                  for line in replies)
+                else:
+                    matched = status["enabled"] is (action == "on")
+                if matched:
+                    if action == "off" or action == "add":
+                        rt.whitelist_notice = False
+                    return {"ok": True, "status": status}
+                if time.monotonic() >= deadline or not rt.is_running():
+                    return {"ok": False, "error": "未确认修改，请查看控制台回复并刷新名单"}
+                time.sleep(.1)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"白名单操作失败：{exc}"}
+
     def get_instance_settings(self, key: str = "") -> dict:
         target = key or self.active_key
         meta = self.instance_metas.get(target)
@@ -1703,6 +1783,7 @@ class BridgeAPI:
             "name": meta.get("name", target),
             "version": str(meta.get("version", "")),
             "running": bool(rt and rt.is_running()),
+            "whitelist": self._whitelist_status(rt) if rt else None,
             "rule_defs": core.GAMERULE_DEFS,
             "gamerules": dict(meta.get("gamerules") or {}),
             "props": merged_props,

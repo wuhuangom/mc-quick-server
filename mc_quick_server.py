@@ -1483,6 +1483,51 @@ def read_server_properties(props_path: Path) -> dict:
     }
 
 
+# Java properties allow "key=value", "key:value" and whitespace separators.
+_WHITELIST_LINE = re.compile(r"^[ \t\f]*white-list(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+|$)(.*)$")
+
+
+def whitelist_setting(path: Path) -> bool | None:
+    if not path.is_file():
+        return None
+    value = None
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        match = _WHITELIST_LINE.match(line)
+        if match:
+            value = {"true": True, "false": False}.get(match[1].strip().lower())
+    return value
+
+
+def set_whitelist_setting(path: Path, enabled: bool) -> None:
+    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
+    lines = [line for line in lines if not _WHITELIST_LINE.match(line)]
+    lines.append("white-list=" + str(enabled).lower())
+    atomic_text(path, "\n".join(lines) + "\n")
+
+
+def edit_offline_whitelist(path: Path, name: str, add: bool) -> None:
+    """Match vanilla Java's case-sensitive OfflinePlayer identity, not a Mojang profile."""
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", name):
+        raise ValueError("角色名格式不正确")
+    original = path.read_bytes() if path.is_file() else b"[]"
+    entries = json.loads(original.decode("utf-8-sig"))
+    if not isinstance(entries, list) or not all(isinstance(row, dict) and
+            isinstance(row.get("name"), str) and isinstance(row.get("uuid"), str) for row in entries):
+        raise ValueError("白名单文件格式异常，已取消修改")
+    digest = hashlib.md5(("OfflinePlayer:" + name).encode("utf-8"), usedforsecurity=False).digest()
+    identity = str(uuid.UUID(bytes=digest, version=3))
+    kept = [row for row in entries if row["name"] != name and row["uuid"] != identity]
+    if add:
+        kept.append({"name": name, "uuid": identity})
+    if entries == kept:
+        return
+    if path.exists():
+        if original != path.read_bytes():
+            raise ValueError("白名单发生变化，请刷新后重试")
+        atomic_text(path.with_suffix(".json.bak"), original.decode("utf-8-sig"))
+    atomic_text(path, json.dumps(kept, ensure_ascii=False, indent=2))
+
+
 def update_server_properties(
     props_path: Path,
     port: int,
@@ -1491,13 +1536,16 @@ def update_server_properties(
 ) -> None:
     lines: list[str] = []
     if props_path.exists():
-        lines = props_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = props_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     kv: dict[str, str] = {
         "server-port": str(port),
         "online-mode": "true" if online_mode else "false",
     }
     if not props_path.exists() or not lines:
         kv.update({"white-list": "false", "enforce-whitelist": "false"})
+    elif not online_mode and not any(_WHITELIST_LINE.match(line) for line in lines):
+        # 26.3+ defaults to an enabled whitelist even for a partially configured server.
+        kv["white-list"] = "false"
     if extra_props:
         if "difficulty" in extra_props and extra_props["difficulty"] in ("peaceful", "easy", "normal", "hard"):
             kv["difficulty"] = str(extra_props["difficulty"])

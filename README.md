@@ -2,7 +2,14 @@
 
 面向 Windows 的 **Minecraft Java 版原版一键开服与离线联机工具**，适配 **Radmin VPN** 虚拟局域网，帮房主和朋友省去繁琐的命令行、Java 环境配置和端口映射折腾。
 
-> 当前版本：**v1.3.1**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.3.2**（仅支持 Windows 10 / 11，64 位）
+
+## v1.3.2 离线服白名单修复
+
+- 兼容 Java 版 26.3 起的白名单默认值。已有离线服配置缺少 white-list 时，开服器会补写 false。已经写明的开启、关闭和强制执行设置保持原样。
+- 遇到「你不在此服务器的白名单中」时，请房主打开「规则与备份 → 进服白名单」。开服完成后，输入好友的游戏角色名并添加，再让好友重新连接。也可点击名单中的名字移除玩家。
+- 如果旧服务器已有 white-list=true，升级不会自动关闭。仅在可信好友网络内，房主可以确认关闭白名单。离线模式不能验证玩家的正版账号身份。
+- 开关支持停服时保存和运行时修改，离线服按区分大小写的角色名计算离线 UUID，修改前将原名单备份为 whitelist.json.bak，再通知服务端重载。正版验证服使用原版名单命令。关闭白名单不会清空已有名单。
 
 ## v1.3.1 稳定性更新
 
@@ -49,7 +56,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.3.1.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.3.2.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -71,7 +78,7 @@ pip install -r requirements.txt
 python mc_webview_app.py
 
 # 3. 打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.3.1" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.3.2" mc_webview_app.py
 ```
 
 ## 测试

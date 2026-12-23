@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.3.1</title>
+<title>MC 原版一键开服器 v1.3.2</title>
 <style>
   :root {
     --bg: #070b14;
@@ -871,7 +871,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.3.1</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.3.2</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -884,7 +884,7 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span id="tbTitleText">MC 原版一键开服器 v1.3.1</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.3.2</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" title="最小化到系统托盘" aria-label="最小化到系统托盘" onclick="hideInTray()">
@@ -918,7 +918,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub" id="brandVerText">v1.3.1 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.3.2 完整版</div>
       </div>
     </div>
 
@@ -1044,6 +1044,13 @@
         <div class="progress-text" id="progText">就绪</div>
       </div>
 
+      <div id="wlNotice" class="crash-banner">
+        <div class="crash-info">
+          <div class="crash-title">服务器已开启白名单</div>
+          <div class="crash-detail">好友无法加入时，请把对方的游戏角色名加入白名单。</div>
+        </div>
+        <button class="btn btn-sm btn-blue" onclick="switchPage('rules')">管理白名单</button>
+      </div>
       <!-- 智能崩溃诊断与一键自愈横幅 -->
       <div class="crash-banner" id="crashBanner">
         <div class="crash-info">
@@ -1097,6 +1104,21 @@
         </div>
       </div>
       <div class="page-scroll" style="display:flex;flex-direction:column;gap:14px">
+        <div class="card" id="wlCard" hidden>
+          <div class="feature-row">
+            <div><strong style="font-size:14.5px">进服白名单</strong> <span class="chip" id="wlState"></span></div>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-sm" onclick="refreshWhitelist()">刷新名单</button>
+              <button class="btn btn-sm btn-blue" id="wlToggle"></button>
+            </div>
+          </div>
+          <div id="wlHint" class="feature-sub" style="margin:7px 0"></div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <input class="input mono" id="wlInput" maxlength="16" style="width:190px" placeholder="好友的游戏角色名" aria-label="好友的游戏角色名"/>
+            <button class="btn btn-sm btn-primary" id="wlAdd" onclick="changeWhitelist('add',el('wlInput').value.trim())">添加好友</button>
+            <span id="wlMembers" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></span>
+          </div>
+        </div>
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px">
             <div style="font-size:14.5px;font-weight:700">实时开黑游戏规则</div>
@@ -2216,6 +2238,7 @@ function renderState(s, resetLogs) {
   document.getElementById("progText").textContent = s.progress_text || "就绪";
 
   // 智能崩溃诊断与一键自愈横幅
+  el("wlNotice").classList.toggle("show", !!s.whitelist_notice);
   const cBanner = document.getElementById("crashBanner");
   if (cBanner) {
     if (s.crash_diag && s.crash_diag.title) {
@@ -2229,8 +2252,10 @@ function renderState(s, resetLogs) {
       cBanner.classList.remove("show");
     }
   }
-  if (currentPageId === "rules" && s.active_key && s.active_key !== rulesLoadedForKey) {
+  if (currentPageId === "rules" && s.active_key !== rulesLoadedForKey) {
     loadRulesPage();
+  } else if (currentPageId === "rules" && s.active_key && wlReady !== s.whitelist_ready && !whitelistBusy) {
+    refreshWhitelist();
   }
 
   // 日志增量渲染
@@ -2504,10 +2529,65 @@ async function dismissCrash() {
 }
 
 // ---------- 规则、配置与备份回档页 ----------
+let whitelistKey = "", whitelistBusy = false, wlReady = false;
+function renderWhitelist(key, data) {
+  el("wlCard").hidden = !data;
+  if (key !== whitelistKey) el("wlInput").value = "";
+  whitelistKey = key;
+  if (!data) return;
+  wlReady = data.ready;
+  const enabled = data.enabled;
+  el("wlState").textContent = enabled == null ? "未设置" : enabled ? "已开启" : "已关闭";
+  el("wlHint").textContent = (enabled ? "仅允许名单内的好友加入。请按游戏角色名填写，注意大小写。" :
+    enabled == null ? "离线服首次启动默认关闭白名单。" : "白名单已关闭，请只在可信好友网络中使用离线服。") +
+    (data.ready ? "" : " 开服完成后可添加或移除好友。");
+  const toggle = el("wlToggle");
+  toggle.textContent = enabled ? "关闭白名单" : "开启白名单";
+  toggle.onclick = () => changeWhitelist(enabled ? "off" : "on");
+  el("wlInput").disabled = el("wlAdd").disabled = !data.ready;
+  const list = el("wlMembers");
+  list.replaceChildren();
+  if (!data.names?.length) {
+    list.className = "feature-sub";
+    list.textContent = data.names == null ? "名单读取失败，请检查 whitelist.json" : "名单为空";
+  }
+  for (const name of data.names || []) {
+    const btn = document.createElement("button");
+    btn.className = "btn btn-sm";
+    btn.textContent = name + " ×";
+    btn.title = "移除 " + name;
+    btn.disabled = !data.ready;
+    btn.onclick = () => changeWhitelist("remove", name);
+    list.appendChild(btn);
+  }
+}
+async function refreshWhitelist() {
+  const s = await api().get_instance_settings("");
+  if ((s.key || "") === STATE?.active_key) renderWhitelist(s.key || "", s.whitelist);
+}
+async function changeWhitelist(action, name = "") {
+  const key = whitelistKey;
+  if (!key || key !== STATE?.active_key || whitelistBusy) return;
+  if (action === "off" && !confirm("关闭「" + key + "」的白名单后，任何能连接此服的人都可能加入。确定仅在可信网络内使用并关闭吗？")) return;
+  if (action === "on" && !confirm("开启后，名单外的普通玩家将无法加入「" + key + "」。确定开启？")) return;
+  if (action === "remove" && !confirm("确定从白名单移除 " + name + "？")) return;
+  whitelistBusy = true;
+  try {
+    const r = await api().whitelist_action(key, action, name);
+    if (!r.ok) { toast(r.error,"warn"); await refreshWhitelist(); return; }
+    if (key !== STATE.active_key) return;
+    renderWhitelist(key, r.status);
+    if (action === "add") el("wlInput").value = "";
+    toast("白名单已更新");
+  } catch (e) { toast("未能更新，请查看控制台", "err"); }
+  finally { whitelistBusy = false; }
+}
+
 let currentPvpVal = true;
 async function loadRulesPage() {
   const s = await api().get_instance_settings("");
   rulesLoadedForKey = s.key || "";
+  renderWhitelist(rulesLoadedForKey, s.whitelist);
   const runPill = document.getElementById("rulesRunPill");
   const subDesc = document.getElementById("rulesSubDesc");
   const grid = document.getElementById("rulesGrid");
