@@ -37,6 +37,7 @@ jobs:
           python -m unittest discover -v
 
       - name: Determine release tag and verify version
+        id: meta
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
@@ -48,17 +49,20 @@ jobs:
           if ($tag -notmatch '^v\d+\.\d+(?:\.\d+)?$') {
             throw "Invalid release tag format: $tag"
           }
-          $env:RELEASE_TAG = $tag
-          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            python -c "import os, re; s=open('mc_webview_app.py', encoding='utf-8').read(); v=re.search(r'^APP_VERSION\s*=\s*\"(v[^\"]+)\"', s, re.M).group(1); t=os.environ['RELEASE_TAG']; assert v == t, f'APP_VERSION ({v}) != tag ({t})'"
+            python -c "import re, sys; s=open('mc_webview_app.py', encoding='utf-8').read(); v=re.search(r'^APP_VERSION\s*=\s*\"(v[^\"]+)\"', s, re.M).group(1); t=sys.argv[1]; assert v == t, f'APP_VERSION ({v}) != tag ({t})'" $tag
           }
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "tag=$tag`n", [Text.UTF8Encoding]::new($false))
+          Write-Host "Resolved release tag: $tag"
 
       - name: Build single-file EXE with PyInstaller
+        id: pkg
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
-          $name = "MC-Quick-Server-$env:RELEASE_TAG"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $name = "MC-Quick-Server-$tag"
+          if ($name -notmatch '^MC-Quick-Server-v\d+') { throw "Bad EXE name: $name" }
           pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --hidden-import=pystray._win32 --hidden-import=PIL.IcoImagePlugin --hidden-import=PIL.PngImagePlugin --exclude-module=numpy --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="$name" mc_webview_app.py
           $exe = "dist\$name.exe"
           if (-not (Test-Path $exe)) { throw "EXE not found: $exe" }
@@ -67,22 +71,21 @@ jobs:
           $check = Start-Process -FilePath (Resolve-Path $exe) -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow
           if ($check.ExitCode -ne 0) { throw "EXE self-check failed with exit code $($check.ExitCode)" }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "EXE_PATH=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "EXE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "exe_path=$exe`nexe_sha256=$hash`n", [Text.UTF8Encoding]::new($false))
           Write-Host "Built $exe ($([math]::Round($len / 1MB, 2)) MB) SHA-256: $hash"
 
       - name: Upload workflow artifact
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: MC-Quick-Server-${{ env.RELEASE_TAG }}
-          path: ${{ env.EXE_PATH }}
+          name: MC-Quick-Server-${{ steps.meta.outputs.tag }}
+          path: ${{ steps.pkg.outputs.exe_path }}
 
       - name: Generate release notes from README
         if: startsWith(github.ref, 'refs/tags/v')
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          EXE_SHA256: ${{ env.EXE_SHA256 }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          EXE_SHA256: ${{ steps.pkg.outputs.exe_sha256 }}
         shell: pwsh
         run: |
           @'
@@ -114,8 +117,17 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: MC 原版一键开服器 ${{ env.RELEASE_TAG }}
+          name: MC 原版一键开服器 ${{ steps.meta.outputs.tag }}
           body_path: release_notes.md
-          files: ${{ env.EXE_PATH }}
+          files: ${{ steps.pkg.outputs.exe_path }}
           draft: false
           prerelease: false
+
+      - name: Remove stray empty-tag asset if present
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          gh release delete-asset "${{ steps.meta.outputs.tag }}" "MC-Quick-Server-.exe" --yes 2>$null
+          $global:LASTEXITCODE = 0
