@@ -72,8 +72,12 @@ def is_valid_username(name: str) -> bool:
 
 
 def _is_mc_1_20_plus(version: str) -> bool:
-    """判断版本是否支持 --quickPlayMultiplayer（1.20+ 及 26.x+）"""
+    """判断版本是否支持 --quickPlayMultiplayer（1.20+、23w14a+ 快照及 26.x+）"""
     v = (version or "").strip()
+    ms = re.match(r"^(\d{2})w(\d{2})", v)
+    if ms:
+        yy, ww = int(ms.group(1)), int(ms.group(2))
+        return yy > 23 or (yy == 23 and ww >= 14)
     m = re.match(r"^(\d+)\.(\d+)", v)
     if not m:
         return False
@@ -303,6 +307,9 @@ class ClientManager:
 
     def _ensure_java(self, req_major: int, custom_java: str) -> str:
         if custom_java and Path(custom_java).is_file():
+            maj = core.parse_java_major(Path(custom_java))
+            if maj and maj < req_major:
+                self._log(f"[警告] 手动指定的 Java 版本为 {maj}，当前游戏需要 Java {req_major}，可能会启动失败！", "warn")
             self._log(f"[Java] 使用手动指定 Java：{custom_java}", "info")
             return custom_java
 
@@ -450,6 +457,8 @@ class ClientManager:
         orig_install_assets = _mll_install.install_assets
         orig_install_jvm = _mll_install.install_jvm_runtime
         tls = threading.local()
+        sessions_created: list = []
+        sessions_lock = threading.Lock()
         path_locks: dict[str, threading.Lock] = {}
         path_locks_guard = threading.Lock()
 
@@ -470,6 +479,8 @@ class ClientManager:
                 sess.mount("https://", adapter)
                 sess.mount("http://", adapter)
                 tls.session = sess
+                with sessions_lock:
+                    sessions_created.append(sess)
             return sess
 
         def _sha1_file(p: str) -> str:
@@ -601,8 +612,15 @@ class ClientManager:
                 raise RuntimeError(f"下载失败：{url}")
 
         # 提升并发线程数到 32，大幅加快 3000+ 资源与运行库文件下载速度
+        import platform as _platform
         def _fast_libs(id, libraries, path, callback, max_workers=None):
-            return orig_install_libs(id, libraries, path, callback, max_workers=32)
+            filtered = libraries
+            if _platform.machine().lower() in ("amd64", "x86_64"):
+                filtered = [
+                    lib for lib in libraries
+                    if not str(lib.get("name", "")).endswith((":natives-windows-arm64", ":natives-windows-x86"))
+                ]
+            return orig_install_libs(id, filtered, path, callback, max_workers=32)
 
         def _fast_assets(data, path, callback, max_workers=None):
             return orig_install_assets(data, path, callback, max_workers=32)
@@ -638,6 +656,7 @@ class ClientManager:
                         continue
 
         # 跳过 mll 内置的无超时直连 Mojang JVM 下载（统一由下方 _ensure_java 复用本机或国内镜像便携版 JRE）
+        core.check_space(self.mc_dir, 512 * 1024 * 1024)
         _mll_helper.download_file = _mirrored_dl
         _mll_install.download_file = _mirrored_dl
         _mll_install.install_libraries = _fast_libs
@@ -661,6 +680,38 @@ class ClientManager:
             _mll_install.install_libraries = orig_install_libs
             _mll_install.install_assets = orig_install_assets
             _mll_install.install_jvm_runtime = orig_install_jvm
+            with sessions_lock:
+                _snaps = list(sessions_created)
+                sessions_created.clear()
+            for _s in _snaps:
+                try:
+                    _s.close()
+                except Exception:
+                    pass
+        # 旧版（如 1.7.10）virtual/legacy 与 pre-1.6 资源映射补齐，防止进游戏无音效
+        try:
+            vdata = self._version_data(version) or {}
+            asset_id = str(vdata.get("assets") or (vdata.get("assetIndex") or {}).get("id") or "")
+            if asset_id:
+                idx_file = self.mc_dir / "assets" / "indexes" / f"{asset_id}.json"
+                if idx_file.is_file():
+                    idx_obj = json.loads(idx_file.read_text(encoding="utf-8", errors="ignore"))
+                    objects = idx_obj.get("objects") or {}
+                    if idx_obj.get("virtual") or idx_obj.get("map_to_resources"):
+                        import shutil as _shutil
+                        dest_root = (self.mc_dir / "resources") if idx_obj.get("map_to_resources") else (self.mc_dir / "assets" / "virtual" / asset_id)
+                        objs_root = self.mc_dir / "assets" / "objects"
+                        for rel, info in objects.items():
+                            h = info.get("hash", "") if isinstance(info, dict) else ""
+                            if len(h) < 2:
+                                continue
+                            src_f = objs_root / h[:2] / h
+                            dst_f = dest_root / rel
+                            if src_f.is_file() and not dst_f.exists():
+                                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                                _shutil.copy2(src_f, dst_f)
+        except Exception:
+            pass
         self._log(f"[成功] MC {version} 客户端文件校验完成！", "ok")
 
     def _worker(self, version: str, username: str, mem_gb: int, auto_join_addr: str, custom_java: str) -> None:
@@ -706,54 +757,108 @@ class ClientManager:
                 "executablePath": java_exe,
                 "gameDirectory": mc_dir_str,
                 "launcherName": "MCQuickServer",
-                "launcherVersion": "1.4.0",
+                "launcherVersion": "1.4.1",
                 "jvmArguments": [f"-Xmx{mem_gb}G", f"-Xms{min(1, mem_gb)}G"],
             }
 
+            ver_json_path = self.mc_dir / "versions" / version / f"{version}.json"
+            ver_json_text = ""
+            try:
+                if ver_json_path.is_file():
+                    ver_json_text = ver_json_path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                pass
+            has_quick_play = ("quickPlayMultiplayer" in ver_json_text) if ver_json_text else _is_mc_1_20_plus(version)
+
             if auto_join_addr:
-                host, port = auto_join_addr, "25565"
-                if ":" in auto_join_addr:
-                    parts = auto_join_addr.rsplit(":", 1)
-                    host, port = parts[0].strip(), parts[1].strip() or "25565"
-                if _is_mc_1_20_plus(version):
-                    options["quickPlayMultiplayer"] = f"{host}:{port}"
+                import urllib.parse as _up
+                raw_addr = auto_join_addr.strip()
+                host, port = raw_addr, "25565"
+                try:
+                    parsed = _up.urlsplit(f"//{raw_addr}")
+                    if parsed.hostname:
+                        host = parsed.hostname
+                    if parsed.port:
+                        port = str(parsed.port)
+                except ValueError:
+                    if ":" in raw_addr and raw_addr.count(":") == 1:
+                        h_p = raw_addr.rsplit(":", 1)
+                        host, port = h_p[0].strip(), h_p[1].strip() or "25565"
+                if not port.isdigit() or not 1 <= int(port) <= 65535:
+                    port = "25565"
+                display_host = f"[{host}]" if ":" in host else host
+                if has_quick_play:
+                    options["quickPlayMultiplayer"] = f"{display_host}:{port}"
                 else:
                     options["server"] = host
                     options["port"] = port
-                self._log(f"[联机] 启动后自动直连：{host}:{port}", "info")
+                self._log(f"[联机] 启动后自动直连：{display_host}:{port}", "info")
+
+            # 中文路径/用户名下为未内置 jna.tmpdir 的老版本准备纯 ASCII natives 目录
+            import os as _os, tempfile as _tf
+            if "jna.tmpdir" not in ver_json_text and (not mc_dir_str.isascii() or not _tf.gettempdir().isascii()):
+                ascii_dir = Path(_os.environ.get("PUBLIC", r"C:\Users\Public")) / "MCQuickServer_Natives" / re.sub(r"[^A-Za-z0-9._-]", "_", version)
+                try:
+                    ascii_dir.mkdir(parents=True, exist_ok=True)
+                    mll.natives.extract_natives(version, mc_dir_str, str(ascii_dir))
+                    options["nativesDirectory"] = str(ascii_dir)
+                    options["jvmArguments"].extend([
+                        f"-Djna.tmpdir={ascii_dir}",
+                        f"-Dio.netty.native.workdir={ascii_dir}",
+                    ])
+                except Exception:
+                    pass
 
             cmd = mll.command.get_minecraft_command(version, mc_dir_str, options)
+            # 清理 mll 8.0 未展开的占位符；旧版修正 --userType legacy
+            cleaned_cmd: list[str] = []
+            skip_next = False
+            for idx_c, tok in enumerate(cmd):
+                if skip_next:
+                    skip_next = False
+                    continue
+                if tok in ("--clientId", "--xuid") and idx_c + 1 < len(cmd) and cmd[idx_c + 1].startswith("${"):
+                    skip_next = True
+                    continue
+                if tok == "msa" and idx_c > 0 and cmd[idx_c - 1] == "--userType" and re.match(r"^1\.(?:[0-9]|1[0-5])(?:\.|$)", version):
+                    cleaned_cmd.append("legacy")
+                    continue
+                cleaned_cmd.append(tok)
+            cmd = cleaned_cmd
+
             creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
             self.proc = subprocess.Popen(
                 cmd,
                 cwd=mc_dir_str,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 creationflags=creationflags,
             )
-            # 后台读取 stderr，若异常退出则将真实错误打印到客户端日志
+            # 后台按行读取合并后的 stdout/stderr，仅在异常退出时输出最后 20 行真实报错
             proc_ref = self.proc
 
-            def _watch_stderr():
+            def _watch_output():
+                from collections import deque
+                tail = deque(maxlen=20)
                 try:
-                    raw = bytearray()
-                    if proc_ref.stderr:
-                        with proc_ref.stderr as stream:
-                            for chunk in iter(lambda: stream.read(8192), b""):
-                                raw.extend(chunk)
-                                del raw[:-65536]
-                    if raw:
-                        try:
-                            text = raw.decode("utf-8")
-                        except UnicodeDecodeError:
-                            text = raw.decode("gbk", errors="replace")
-                        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-                        for ln in lines[-8:]:
-                            self._log(f"[游戏输出] {ln}", "err" if ("错误" in ln or "Error" in ln or "Exception" in ln) else "warn")
+                    if proc_ref.stdout:
+                        with proc_ref.stdout as stream:
+                            for raw_line in iter(stream.readline, b""):
+                                try:
+                                    ln = raw_line.decode("utf-8").strip()
+                                except UnicodeDecodeError:
+                                    ln = raw_line.decode("gbk", errors="replace").strip()
+                                if ln:
+                                    tail.append(ln)
+                    rc = proc_ref.wait()
+                    if rc != 0 and tail:
+                        for ln in tail:
+                            lvl = "err" if any(k in ln for k in ("ERROR", "FATAL", "Error", "Exception", "错误", "Crash")) else "warn"
+                            self._log(f"[游戏输出] {ln}", lvl)
                 except Exception:
                     pass
 
-            threading.Thread(target=_watch_stderr, daemon=True).start()
+            threading.Thread(target=_watch_output, daemon=True).start()
             self.status = "running"
             self.progress_pct = 100.0
             self.progress_text = f"MC {version} 运行中（{username}）"

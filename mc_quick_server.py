@@ -36,8 +36,11 @@ import urllib.request
 import webbrowser
 import zipfile
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+except ImportError:
+    tk = filedialog = messagebox = ttk = None
 
 APP_TITLE = "MC 原版一键开服器 v2.0"
 
@@ -229,7 +232,7 @@ def load_user_config() -> dict:
     if not p.exists():
         return {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -243,9 +246,19 @@ def atomic_text(path: Path, content: str):
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         temp.write_text(content, encoding="utf-8")
-        temp.replace(path)
+        for attempt in range(5):
+            try:
+                temp.replace(path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.03)
     finally:
-        temp.unlink(missing_ok=True)
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def save_user_config(cfg: dict) -> None:
@@ -253,10 +266,17 @@ def save_user_config(cfg: dict) -> None:
         atomic_text(user_config_path(), json.dumps(cfg, ensure_ascii=False, indent=2))
 
 
+class DiskSpaceError(OSError):
+    pass
+
+
 def check_space(folder, needed):
-    free = shutil.disk_usage(folder).free
+    p = Path(folder)
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    free = shutil.disk_usage(p).free
     if free < needed + 64 * 1024**2:
-        raise OSError(f"磁盘空间不足，请至少留出 {needed / 1024**2 + 64:.0f} MB")
+        raise DiskSpaceError(f"磁盘空间不足，请至少留出 {needed / 1024**2 + 64:.0f} MB")
 
 
 def default_recommended_data_dir() -> Path:
@@ -267,10 +287,18 @@ def default_recommended_data_dir() -> Path:
 
 
 def normalize_data_and_server_root(picked: Path) -> tuple[Path, Path]:
-    """避免用户选了 servers 文件夹后出现 servers\\servers 双层嵌套"""
+    """避免用户选了 servers 文件夹后出现 servers\\servers 双层嵌套；若选中目录本身已是存档集合则直接复用"""
     if picked.name.lower() == "servers":
         return picked.parent, picked
-    return picked, picked / "servers"
+    servers_sub = picked / "servers"
+    if not servers_sub.exists() and picked.is_dir():
+        try:
+            for child in picked.iterdir():
+                if child.is_dir() and ((child / "mc_instance.json").is_file() or (child / "server.jar").is_file()):
+                    return picked, picked
+        except OSError:
+            pass
+    return picked, servers_sub
 
 
 def auto_scan_mc_assets(extra_dirs: list[Path]) -> tuple[list[Path], list[Path]]:
@@ -329,16 +357,30 @@ def auto_scan_mc_assets(extra_dirs: list[Path]) -> tuple[list[Path], list[Path]]
                 has_props = "server.properties" in low_files
                 has_srv_jar = "server.jar" in low_files
 
-                # 识别服务端存档目录（它的父目录就是可加载的 servers 根目录）
+                # 识别服务端存档目录（避免把桌面、下载、文档、盘符根目录直接当作总数据目录）
                 if has_meta or (has_srv_jar and (has_world or has_props)):
-                    parent_key = str(cur_path.parent.resolve()).lower()
-                    if parent_key not in seen_save_roots:
+                    parent = cur_path.parent
+                    protected = {
+                        str(p.resolve()).lower()
+                        for p in (home, home / "Desktop", home / "Downloads", home / "Documents")
+                        if p.exists()
+                    }
+                    try:
+                        parent_key = str(parent.resolve()).lower()
+                        is_drive_root = parent.resolve() == parent.resolve().parent
+                    except OSError:
+                        parent_key = ""
+                        is_drive_root = True
+                    if parent_key and not is_drive_root and parent_key not in protected and parent_key not in seen_save_roots:
                         seen_save_roots.add(parent_key)
-                        found_save_roots.append(cur_path.parent)
+                        found_save_roots.append(parent)
 
                 if has_srv_jar:
                     jp = cur_path / "server.jar"
-                    jk = str(jp.resolve()).lower()
+                    try:
+                        jk = str(jp.resolve()).lower()
+                    except OSError:
+                        continue
                     if jk not in seen_jars and ".minecraft" not in jk:
                         seen_jars.add(jk)
                         found_jars.append(jp)
@@ -594,21 +636,25 @@ def _resolve_range_target(url: str, timeout: int = 20, log_cb=None) -> tuple[str
                         time.sleep(0.08)
                         continue
 
-                p_timeout = (2.5, 3.0) if is_bmcl else (4.0, min(6.0, float(timeout)))
+                p_timeout = (2.5, 4.0) if is_bmcl else (4.0, min(6.0, float(timeout)))
                 r = sess.get(
                     target,
                     headers={"Range": "bytes=0-0"},
                     stream=True,
-                    allow_redirects=not is_bmcl,
+                    allow_redirects=True,
                     timeout=p_timeout,
                 )
                 try:
                     if r.status_code == 206:
+                        if is_bmcl and "bmclapi2.bangbang93.com" in (r.url or "").lower():
+                            last_err = "镜像重定向回主站，已跳过"
+                            time.sleep(0.08)
+                            continue
                         cr = r.headers.get("Content-Range", "")
                         m = re.search(r"/(\d+)\s*$", cr)
                         if not m:
                             return (None, 0)
-                        final_url = target if is_bmcl else (r.url or target)
+                        final_url = r.url or target
                         total = int(m.group(1))
                         if is_bmcl and log_cb:
                             node_host = urllib.parse.urlparse(final_url).netloc
@@ -652,8 +698,11 @@ def _parallel_range_download(
     返回 True 表示并发下载成功，False 表示源正常响应但不支持 Range 或文件小于 2MB（可回退单流下载）。
     探测阶段网络/SSL/限流失败则直接抛出 RuntimeError，让上层秒切备用源。
     """
-    import requests
-    from requests.adapters import HTTPAdapter
+    try:
+        import requests
+        from requests.adapters import HTTPAdapter
+    except ImportError:
+        return False
 
     final_url, total = _resolve_range_target(url, timeout=timeout, log_cb=log_cb)
     if not final_url or total <= 0:
@@ -679,6 +728,8 @@ def _parallel_range_download(
 
     lock = threading.Lock()
     downloaded_box = [0]
+    max_pct_box = [0.0]
+    last_cb_box = [0.0]
     start_t = time.time()
     win_box = [start_t, 0, None]  # [win_t, win_dl, slow_since]
     abort_ev = threading.Event()
@@ -686,17 +737,6 @@ def _parallel_range_download(
     fallback_single = [False]
     file_lock = threading.Lock()
     tls = threading.local()
-    sessions_created: list[requests.Session] = []
-    sessions_lock = threading.Lock()
-
-    def _close_all_sessions() -> None:
-        with sessions_lock:
-            snap = list(sessions_created)
-        for sess in snap:
-            try:
-                sess.close()
-            except Exception:
-                pass
 
     def _get_session() -> requests.Session:
         sess = getattr(tls, "session", None)
@@ -707,8 +747,6 @@ def _parallel_range_download(
             sess.mount("http://", adapter)
             sess.headers.update({"User-Agent": USER_AGENT})
             tls.session = sess
-            with sessions_lock:
-                sessions_created.append(sess)
         return sess
 
     def _check_cancelled() -> None:
@@ -721,6 +759,7 @@ def _parallel_range_download(
         _, s, e = item
         expected_len = e - s + 1
         last_err: Exception | None = None
+        req_read_timeout = min(float(timeout), 6.0)
         for _attempt in range(3):
             _check_cancelled()
             chunk_got = 0
@@ -730,7 +769,7 @@ def _parallel_range_download(
                     final_url,
                     headers={"Range": f"bytes={s}-{e}"},
                     stream=True,
-                    timeout=(5.0, float(timeout)),
+                    timeout=(4.0, req_read_timeout),
                 ) as r:
                     if r.status_code == 200 and total > expected_len:
                         fallback_single[0] = True
@@ -740,7 +779,7 @@ def _parallel_range_download(
                     if r.status_code != 206 and not (r.status_code == 200 and total == expected_len):
                         raise RuntimeError(f"HTTP {r.status_code}")
                     buf = bytearray()
-                    for piece in r.iter_content(chunk_size=1024 * 64):
+                    for piece in r.iter_content(chunk_size=1024 * 16):
                         _check_cancelled()
                         if not piece:
                             continue
@@ -752,6 +791,7 @@ def _parallel_range_download(
                             raise RuntimeError(abort_reason[0])
                         piece_len = len(piece)
                         chunk_got += piece_len
+                        emit_cb = None
                         with lock:
                             downloaded_box[0] += piece_len
                             dl = downloaded_box[0]
@@ -759,10 +799,15 @@ def _parallel_range_download(
                             elapsed = max(now - start_t, 0.05)
                             speed_mb = (dl / (1024 * 1024)) / elapsed
                             pct = min(dl * 100.0 / total, 100.0)
-                            text = (
-                                f"{pct:.1f}%  ({dl / (1024*1024):.1f} / "
-                                f"{total / (1024*1024):.1f} MB)  {speed_mb:.2f} MB/s"
-                            )
+                            if pct > max_pct_box[0]:
+                                max_pct_box[0] = pct
+                            if (now - last_cb_box[0] >= 0.08) or dl >= total:
+                                last_cb_box[0] = now
+                                text = (
+                                    f"{max_pct_box[0]:.1f}%  ({dl / (1024*1024):.1f} / "
+                                    f"{total / (1024*1024):.1f} MB)  {speed_mb:.2f} MB/s"
+                                )
+                                emit_cb = (max_pct_box[0], text)
                             if slow_abort_mb > 0 and elapsed >= 5.0 and (now - win_box[0]) >= 1.5:
                                 recent_mb = ((dl - win_box[1]) / (1024 * 1024)) / max(now - win_box[0], 0.05)
                                 win_box[0] = now
@@ -777,7 +822,8 @@ def _parallel_range_download(
                                         abort_ev.set()
                                 else:
                                     win_box[2] = None
-                        progress_cb(pct, text)
+                        if emit_cb is not None:
+                            progress_cb(emit_cb[0], emit_cb[1])
                         _check_cancelled()
                 if len(buf) != expected_len:
                     raise RuntimeError(f"分段长度不完整: {len(buf)}/{expected_len}")
@@ -811,7 +857,6 @@ def _parallel_range_download(
         return True
     except Exception:
         abort_ev.set()
-        _close_all_sessions()
         if fallback_single[0] and not (stop_flag and stop_flag.is_set()):
             return False
         raise
@@ -821,7 +866,6 @@ def _parallel_range_download(
             pool.shutdown(wait=True)
         else:
             pool.shutdown(wait=True, cancel_futures=True)
-        _close_all_sessions()
 
 
 def download_file_with_fallback(
@@ -952,9 +996,20 @@ def download_file_with_fallback(
                     tmp_path.unlink(missing_ok=True)
                     raise RuntimeError("文件校验失败 (SHA1 不匹配)，将尝试下一个源")
 
+            if dest.suffix.lower() == ".zip":
+                with tmp_path.open("rb") as zchk:
+                    if zchk.read(4) != b"PK\x03\x04":
+                        raise RuntimeError("下载到的 ZIP 文件头异常（可能被网络认证页拦截），将尝试下一个源")
+
             tmp_path.replace(dest)
             progress_cb(100.0, "下载完成")
             return
+        except DiskSpaceError:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         except Exception as e:
             last_err = e
             try:
@@ -983,22 +1038,38 @@ def install_java(root, major, progress, log, cancel=None):
         if not urls:
             raise RuntimeError(f"无法获取 Java {major} 下载地址")
         root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root.parent, prefix=".mc-jre-") as temp:
+        with tempfile.TemporaryDirectory(dir=root, prefix=".mc-jre-", ignore_cleanup_errors=True) as temp:
             archive = Path(temp) / "java.zip"
             stage = Path(temp) / "runtime"
             download_file_with_fallback(urls, archive, progress, log, timeout=25, stop_flag=cancel)
             progress(95, f"正在解压 Java {major}...")
+            stage.mkdir(parents=True, exist_ok=True)
+            stage_root = stage.resolve()
             with zipfile.ZipFile(archive) as zf:
                 check_space(root, sum(i.file_size for i in zf.infolist()))
-                zf.extractall(stage)
+                for member in zf.infolist():
+                    if cancel and cancel.is_set():
+                        raise RuntimeError("已取消 Java 安装")
+                    dest_p = (stage / member.filename).resolve()
+                    if not dest_p.is_relative_to(stage_root):
+                        raise RuntimeError("Java 安装包包含非法路径，已中止解压")
+                    zf.extract(member, stage)
             exe = next(stage.rglob("bin/java.exe"), None)
             if not exe or parse_java_major(exe) != major:
                 raise RuntimeError(f"Java {major} 安装包不完整或版本不匹配")
+            jre_home = exe.parent.parent
             target = root / f"jre-{major}"
             if target.exists():
                 target = root / f"jre-{major}-{uuid.uuid4().hex[:8]}"
-            stage.rename(target)
-            return target / exe.relative_to(stage)
+            jre_home.rename(target)
+            return target / "bin" / "java.exe"
+
+
+def _clean_java_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for bad in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"):
+        env.pop(bad, None)
+    return env
 
 
 def parse_java_major(java_exe: Path) -> int | None:
@@ -1016,6 +1087,7 @@ def parse_java_major(java_exe: Path) -> int | None:
             capture_output=True,
             text=True,
             timeout=6,
+            env=_clean_java_env(),
             startupinfo=startupinfo,
             creationflags=creationflags,
             encoding="utf-8",
@@ -1038,9 +1110,10 @@ def java_binary(exe):
     if (exe.parent / "server" / "jvm.dll").is_file() or os.name != "nt":
         return exe
     try:
-        p = subprocess.run([str(exe), "-XshowSettings:properties", "-version"],
-                           capture_output=True, timeout=6, creationflags=subprocess.CREATE_NO_WINDOW)
-        match = re.search(r"(?m)^\s*java\.home = (.+)$", p.stderr.decode("mbcs", "replace"))
+        p = subprocess.run([str(exe), "-Dfile.encoding=UTF-8", "-XshowSettings:properties", "-version"],
+                           capture_output=True, timeout=6, env=_clean_java_env(),
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        match = re.search(r"(?m)^\s*java\.home = (.+)$", p.stderr.decode("utf-8", "replace"))
         if match:
             actual = Path(match[1].strip()) / "bin" / "java.exe"
             if actual.is_file():
@@ -1062,6 +1135,43 @@ def find_local_javas(runtime_root: Path) -> list[tuple[int, Path]]:
     if java_home:
         candidates.append(Path(java_home) / "bin" / "java.exe")
 
+    if os.name == "nt":
+        try:
+            import winreg
+            reg_keys = (
+                r"SOFTWARE\JavaSoft\Java Development Kit",
+                r"SOFTWARE\JavaSoft\Java Runtime Environment",
+                r"SOFTWARE\JavaSoft\JDK",
+                r"SOFTWARE\Eclipse Adoptium\JDK",
+                r"SOFTWARE\Eclipse Adoptium\JRE",
+            )
+            for rk in reg_keys:
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rk) as base_k:
+                        i = 0
+                        while True:
+                            try:
+                                sub = winreg.EnumKey(base_k, i)
+                                i += 1
+                            except OSError:
+                                break
+                            try:
+                                with winreg.OpenKey(base_k, sub) as sk:
+                                    for val_name in ("JavaHome", ""):
+                                        try:
+                                            val, _ = winreg.QueryValueEx(sk, val_name)
+                                            if val:
+                                                candidates.append(Path(val) / "bin" / "java.exe")
+                                        except OSError:
+                                            continue
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+
+    appdata = os.environ.get("APPDATA")
     search_roots = [
         runtime_root,
         Path(r"C:\Program Files\Eclipse Adoptium"),
@@ -1071,14 +1181,18 @@ def find_local_javas(runtime_root: Path) -> list[tuple[int, Path]]:
         Path(r"C:\Program Files\BellSoft"),
         Path(r"C:\Program Files (x86)\Java"),
     ]
+    if appdata:
+        search_roots.append(Path(appdata) / ".minecraft" / "runtime")
     for root in search_roots:
         if not root.exists():
             continue
         try:
             for p in root.glob("*/bin/java.exe"):
-                candidates.append(p)
+                if not any(part.startswith(".") for part in p.relative_to(root).parts):
+                    candidates.append(p)
             for p in root.glob("*/*/bin/java.exe"):
-                candidates.append(p)
+                if not any(part.startswith(".") for part in p.relative_to(root).parts):
+                    candidates.append(p)
         except Exception:
             pass
 
@@ -1099,6 +1213,16 @@ def find_local_javas(runtime_root: Path) -> list[tuple[int, Path]]:
 def guess_required_java_major(version: str) -> int:
     """离线或版本清单未就绪时，按 MC 原版版本号规律精确估算所需 Java 主版本"""
     v = (version or "").strip()
+    ms = re.match(r"^(\d{2})w(\d{2})", v)
+    if ms:
+        yy, ww = int(ms.group(1)), int(ms.group(2))
+        if yy >= 26:
+            return 25
+        if yy == 25 or (yy == 24 and ww >= 14):
+            return 21
+        if yy >= 22 or (yy == 21 and ww >= 19):
+            return 17
+        return 8
     m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", v)
     if not m:
         return 21
@@ -1135,11 +1259,8 @@ def resolve_java_download_urls(required_major: int, log_cb) -> list[str]:
         html = http_get_text(tuna_dir, timeout=10)
         zips = re.findall(r'href="([^"]*windows_hotspot[^"]*\.zip)"', html, flags=re.I)
         if zips:
-            latest_zip = sorted(zips)[-1]
-            if latest_zip.startswith("http"):
-                urls.append(latest_zip)
-            else:
-                urls.append(tuna_dir + latest_zip.lstrip("./"))
+            latest_zip = sorted(zips, key=lambda s: [int(n) for n in re.findall(r"\d+", s)])[-1]
+            urls.append(urllib.parse.urljoin(tuna_dir, latest_zip))
     except Exception as e:
         log_cb(f"[提示] 清华镜像查询跳过：{e}")
 
@@ -1189,17 +1310,32 @@ def detect_radmin_and_lan_ips() -> tuple[str | None, str | None, str | None]:
         try:
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            for img in ("RvRvpnGui.exe", "RadminVPN.exe"):
+                tp = subprocess.run(
+                    ["tasklist", "/FI", f"IMAGENAME eq {img}", "/NH"],
+                    capture_output=True, text=True, timeout=3,
+                    startupinfo=startupinfo, creationflags=subprocess.CREATE_NO_WINDOW,
+                    encoding="gbk", errors="replace",
+                )
+                if img.lower() in (tp.stdout or "").lower():
+                    radmin_gui_running = True
+                    break
+        except Exception:
+            pass
+        try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             ps_script = (
-                "$ips = Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress; "
-                "$gui = Get-Process | Where-Object { $_.ProcessName -match '^Rv.*Gui$' -or $_.ProcessName -match 'RadminVPN' } | Select-Object -First 1; "
-                "Write-Output ('GUI=' + [bool]$gui); "
+                "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.InterfaceAlias -notmatch 'VMware|VirtualBox|vEthernet|TAP|TUN|Loopback' } | "
+                "Select-Object -ExpandProperty IPAddress; "
                 "foreach ($i in $ips) { Write-Output ('IP=' + $i) }"
             )
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_script],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=6,
                 startupinfo=startupinfo,
                 creationflags=subprocess.CREATE_NO_WINDOW,
                 encoding="utf-8",
@@ -1207,9 +1343,7 @@ def detect_radmin_and_lan_ips() -> tuple[str | None, str | None, str | None]:
             )
             for line in proc.stdout.splitlines():
                 s = line.strip()
-                if s.startswith("GUI="):
-                    radmin_gui_running = s.split("=", 1)[1].strip().lower() == "true"
-                elif s.startswith("IP="):
+                if s.startswith("IP="):
                     ip = s.split("=", 1)[1].strip()
                     if ip and re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and not ip.startswith("127."):
                         if ip not in ips:
@@ -1221,11 +1355,26 @@ def detect_radmin_and_lan_ips() -> tuple[str | None, str | None, str | None]:
         parts = addr.split(".")
         return len(parts) == 4 and parts[0] == "172" and parts[1].isdigit() and 16 <= int(parts[1]) <= 31
 
+    def _is_private_lan(addr: str) -> bool:
+        return addr.startswith("192.168.") or addr.startswith("10.") or _is_rfc1918_172(addr)
+
+    route_lan = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as us:
+            us.settimeout(0.3)
+            us.connect(("223.5.5.5", 80))
+            cand = us.getsockname()[0]
+            if _is_private_lan(cand):
+                route_lan = cand
+    except Exception:
+        pass
+
     raw_radmin_ip = next((ip for ip in ips if ip.startswith("26.")), None)
     active_radmin_ip = raw_radmin_ip if (raw_radmin_ip and radmin_gui_running) else None
     cached_radmin_ip = raw_radmin_ip if (raw_radmin_ip and not radmin_gui_running) else None
     lan_ip = (
-        next((ip for ip in ips if ip.startswith("192.168.")), None)
+        route_lan
+        or next((ip for ip in ips if ip.startswith("192.168.")), None)
         or next((ip for ip in ips if ip.startswith("10.")), None)
         or next((ip for ip in ips if _is_rfc1918_172(ip)), None)
     )
@@ -1249,29 +1398,46 @@ def check_firewall_rule(port: int) -> bool:
             encoding="gbk",
             errors="replace",
         )
-        return proc.returncode == 0 and rule_name in proc.stdout
+        out = proc.stdout or ""
+        if proc.returncode != 0 or rule_name not in out:
+            return False
+        if re.search(r"(?:Enabled|启用)\s*:\s*(?:No|否)", out, re.I):
+            return False
+        if re.search(r"(?:Action|操作)\s*:\s*(?:Block|阻止)", out, re.I):
+            return False
+        return True
     except Exception:
         return False
 
 
 def add_firewall_rule_elevated(port: int) -> None:
     """触发 Windows 原生 UAC 弹窗放行 TCP 端口"""
-    rule_name = f"MCQuickServer_TCP_{port}"
+    p = int(port)
+    if not 1 <= p <= 65535:
+        raise ValueError("端口号无效（需在 1～65535 之间）")
+    rule_name = f"MCQuickServer_TCP_{p}"
     # 先删同名旧规则再建新规则，避免重复堆积
     netsh_cmd = (
         f'netsh advfirewall firewall delete rule name="{rule_name}" >nul 2>&1 & '
         f'netsh advfirewall firewall add rule name="{rule_name}" '
-        f'dir=in action=allow protocol=TCP localport={port} profile=any'
+        f'dir=in action=allow protocol=TCP localport={p} profile=any'
     )
-    ps_cmd = f"Start-Process -FilePath 'cmd.exe' -ArgumentList '/c {netsh_cmd}' -Verb RunAs -Wait"
+    ps_cmd = (
+        f"$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c {netsh_cmd}' -Verb RunAs -Wait -PassThru; "
+        f"if (-not $p) {{ exit 1 }}; exit $p.ExitCode"
+    )
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    subprocess.run(
+    proc = subprocess.run(
         ["powershell", "-NoProfile", "-Command", ps_cmd],
+        capture_output=True,
+        text=True,
         timeout=60,
         startupinfo=startupinfo,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    if proc.returncode != 0 or not check_firewall_rule(p):
+        raise RuntimeError("未授予管理员权限，或系统防火墙规则添加失败")
 
 
 def is_modern_snake_gamerules(version: str) -> bool:
@@ -1404,13 +1570,25 @@ def format_gamerule_command(rule_key: str, value: bool, version: str) -> str | N
     return f"gamerule {rname} {val_str}"
 
 
+def _read_props_text(path: Path) -> str:
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030", errors="replace")
+
+
 def _encode_properties_unicode(text: str) -> str:
-    """将中文/emoji 转为 Java .properties 兼容的 \\uXXXX 转义，避免各版本乱码"""
+    """将中文/emoji/反斜杠转为 Java .properties 兼容转义，避免乱码或续行吞配置"""
     cleaned = str(text or "").replace("\r", " ").replace("\n", " ").strip()
     out: list[str] = []
-    for ch in cleaned:
+    for idx, ch in enumerate(cleaned):
         cp = ord(ch)
-        if cp < 128:
+        if ch == "\\":
+            out.append("\\\\")
+        elif idx == 0 and ch == " ":
+            out.append("\\ ")
+        elif cp < 128:
             out.append(ch)
         elif cp <= 0xFFFF:
             out.append(f"\\u{cp:04x}")
@@ -1423,20 +1601,37 @@ def _encode_properties_unicode(text: str) -> str:
 
 
 def _decode_properties_unicode(raw: str) -> str:
-    """将 Java .properties 中的 \\uXXXX 转义还原为可读中文"""
+    """单遍还原 Java .properties 转义（\\\\、\\uXXXX、\\:、\\=、\\!、\\# 等）"""
     s = str(raw or "")
-    def _repl(m: re.Match) -> str:
-        try:
-            return chr(int(m.group(1), 16))
-        except Exception:
-            return m.group(0)
-    decoded = re.sub(r"\\u([0-9a-fA-F]{4})", _repl, s)
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    simple = {"t": "\t", "n": "\n", "r": "\r", "f": "\f", "\\": "\\", ":": ":", "=": "=", "!": "!", "#": "#", " ": " "}
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "u" and i + 6 <= n:
+                hx = s[i + 2:i + 6]
+                if re.fullmatch(r"[0-9a-fA-F]{4}", hx):
+                    out.append(chr(int(hx, 16)))
+                    i += 6
+                    continue
+            if nxt in simple:
+                out.append(simple[nxt])
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    decoded = "".join(out)
     try:
-        # 还原 UTF-16 代理对（如 emoji）
         decoded = decoded.encode("utf-16", "surrogatepass").decode("utf-16")
     except Exception:
         pass
     return decoded
+
+
+_PROP_KV_LINE = re.compile(r"^[ \t\f]*([^#!:=\s]+)[ \t\f]*[=:][ \t\f]*(.*)$")
 
 
 def read_server_properties(props_path: Path) -> dict:
@@ -1444,12 +1639,13 @@ def read_server_properties(props_path: Path) -> dict:
     raw_map: dict[str, str] = {}
     if props_path.exists():
         try:
-            for line in props_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in _read_props_text(props_path).splitlines():
                 s = line.strip()
-                if not s or s.startswith("#") or "=" not in s:
+                if not s or s.startswith("#") or s.startswith("!"):
                     continue
-                k, v = s.split("=", 1)
-                raw_map[k.strip()] = v.strip()
+                m = _PROP_KV_LINE.match(line)
+                if m:
+                    raw_map[m.group(1).strip()] = m.group(2).strip()
         except Exception:
             pass
 
@@ -1474,8 +1670,8 @@ def read_server_properties(props_path: Path) -> dict:
         "gamemode": raw_map.get("gamemode", "survival") or "survival",
         "pvp": _to_bool("pvp", True),
         "max_players": max(1, min(100, _to_int("max-players", 20))),
-        "view_distance": max(4, min(32, _to_int("view-distance", 10))),
-        "simulation_distance": max(4, min(32, _to_int("simulation-distance", 10))),
+        "view_distance": max(2, min(32, _to_int("view-distance", 10))),
+        "simulation_distance": max(2, min(32, _to_int("simulation-distance", 10))),
         "allow_flight": _to_bool("allow-flight", False),
         "spawn_protection": max(0, min(64, _to_int("spawn-protection", 16))),
         "pause_when_empty": max(0, pwe),
@@ -1491,7 +1687,7 @@ def whitelist_setting(path: Path) -> bool | None:
     if not path.is_file():
         return None
     value = None
-    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+    for line in _read_props_text(path).splitlines():
         match = _WHITELIST_LINE.match(line)
         if match:
             value = {"true": True, "false": False}.get(match[1].strip().lower())
@@ -1499,7 +1695,7 @@ def whitelist_setting(path: Path) -> bool | None:
 
 
 def set_whitelist_setting(path: Path, enabled: bool) -> None:
-    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
+    lines = _read_props_text(path).splitlines() if path.exists() else []
     lines = [line for line in lines if not _WHITELIST_LINE.match(line)]
     lines.append("white-list=" + str(enabled).lower())
     atomic_text(path, "\n".join(lines) + "\n")
@@ -1510,7 +1706,10 @@ def edit_offline_whitelist(path: Path, name: str, add: bool) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", name):
         raise ValueError("角色名格式不正确")
     original = path.read_bytes() if path.is_file() else b"[]"
-    entries = json.loads(original.decode("utf-8-sig"))
+    try:
+        entries = json.loads((original.decode("utf-8-sig") if original.strip() else "[]"))
+    except json.JSONDecodeError:
+        raise ValueError("白名单文件格式异常，已取消修改")
     if not isinstance(entries, list) or not all(isinstance(row, dict) and
             isinstance(row.get("name"), str) and isinstance(row.get("uuid"), str) for row in entries):
         raise ValueError("白名单文件格式异常，已取消修改")
@@ -1536,7 +1735,7 @@ def update_server_properties(
 ) -> None:
     lines: list[str] = []
     if props_path.exists():
-        lines = props_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        lines = _read_props_text(props_path).splitlines()
     kv: dict[str, str] = {
         "server-port": str(port),
         "online-mode": "true" if online_mode else "false",
@@ -1547,6 +1746,11 @@ def update_server_properties(
         # 26.3+ defaults to an enabled whitelist even for a partially configured server.
         kv["white-list"] = "false"
     if extra_props:
+        def _ei(k: str, default: int) -> int:
+            try:
+                return int(extra_props[k])
+            except (TypeError, ValueError):
+                return default
         if "difficulty" in extra_props and extra_props["difficulty"] in ("peaceful", "easy", "normal", "hard"):
             kv["difficulty"] = str(extra_props["difficulty"])
         if "gamemode" in extra_props and extra_props["gamemode"] in ("survival", "creative", "adventure", "spectator"):
@@ -1554,17 +1758,17 @@ def update_server_properties(
         if "pvp" in extra_props:
             kv["pvp"] = "true" if extra_props["pvp"] else "false"
         if "max_players" in extra_props:
-            kv["max-players"] = str(max(1, min(100, int(extra_props["max_players"]))))
+            kv["max-players"] = str(max(1, min(100, _ei("max_players", 20))))
         if "view_distance" in extra_props:
-            kv["view-distance"] = str(max(4, min(32, int(extra_props["view_distance"]))))
+            kv["view-distance"] = str(max(2, min(32, _ei("view_distance", 10))))
         if "simulation_distance" in extra_props:
-            kv["simulation-distance"] = str(max(4, min(32, int(extra_props["simulation_distance"]))))
+            kv["simulation-distance"] = str(max(2, min(32, _ei("simulation_distance", 10))))
         if "allow_flight" in extra_props:
             kv["allow-flight"] = "true" if extra_props["allow_flight"] else "false"
         if "spawn_protection" in extra_props:
-            kv["spawn-protection"] = str(max(0, min(64, int(extra_props["spawn_protection"]))))
+            kv["spawn-protection"] = str(max(0, min(64, _ei("spawn_protection", 16))))
         if "pause_when_empty" in extra_props:
-            kv["pause-when-empty-seconds"] = str(max(0, min(3600, int(extra_props["pause_when_empty"]))))
+            kv["pause-when-empty-seconds"] = str(max(0, min(3600, _ei("pause_when_empty", 0))))
         if "motd" in extra_props:
             kv["motd"] = _encode_properties_unicode(str(extra_props["motd"]))
         if "max-tick-time" in extra_props:
@@ -1576,12 +1780,14 @@ def update_server_properties(
     new_lines: list[str] = []
     for line in lines:
         s = line.strip()
-        if s and not s.startswith("#") and "=" in s:
-            k = s.split("=", 1)[0].strip()
-            if k in kv:
-                new_lines.append(f"{k}={kv[k]}")
-                handled.add(k)
-                continue
+        if s and not s.startswith("#") and not s.startswith("!"):
+            m = _PROP_KV_LINE.match(line)
+            if m:
+                k = m.group(1).strip()
+                if k in kv:
+                    new_lines.append(f"{k}={kv[k]}")
+                    handled.add(k)
+                    continue
         new_lines.append(line)
     for k, v in kv.items():
         if k not in handled:
@@ -1637,7 +1843,7 @@ def read_instance_meta(server_dir: Path) -> dict | None:
     if not meta_path.exists():
         return None
     try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
             return data
     except Exception:
@@ -1651,26 +1857,29 @@ def scan_instances(server_root: Path) -> list[dict]:
     if not server_root.exists():
         return items
     for d in sorted(server_root.iterdir(), key=lambda p: p.name.lower()):
-        if not d.is_dir():
+        try:
+            if not d.is_dir() or d.name.startswith("."):
+                continue
+            meta = read_instance_meta(d)
+            if meta:
+                meta["folder"] = d.name
+                meta["path"] = d
+                meta.setdefault("name", d.name)
+                items.append(meta)
+            elif (d / "server.jar").exists() or (d / "world").exists():
+                items.append(
+                    {
+                        "name": d.name,
+                        "folder": d.name,
+                        "path": d,
+                        "version": "",
+                        "mem_gb": 4,
+                        "port": 25565,
+                        "offline_mode": True,
+                    }
+                )
+        except OSError:
             continue
-        meta = read_instance_meta(d)
-        if meta:
-            meta["folder"] = d.name
-            meta["path"] = d
-            meta.setdefault("name", d.name)
-            items.append(meta)
-        elif (d / "server.jar").exists() or (d / "world").exists():
-            items.append(
-                {
-                    "name": d.name,
-                    "folder": d.name,
-                    "path": d,
-                    "version": "",
-                    "mem_gb": 4,
-                    "port": 25565,
-                    "offline_mode": True,
-                }
-            )
     return items
 
 

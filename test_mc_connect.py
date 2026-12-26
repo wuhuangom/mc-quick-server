@@ -18,18 +18,27 @@ import mc_quick_server as m
 from mc_status import mc_status_ping
 
 
+def _extract_desc(node) -> str:
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return "".join(_extract_desc(x) for x in node)
+    if isinstance(node, dict):
+        return str(node.get("text") or "") + _extract_desc(node.get("extra") or [])
+    return ""
+
+
 def check_target(label: str, host: str, port: int) -> bool:
     print(f"\n[{label}] 正在测试 {host}:{port} ...")
     try:
         info = mc_status_ping(host, port)
-        ver = info.get("version", {}).get("name", "未知")
-        proto = info.get("version", {}).get("protocol", "?")
-        players = info.get("players", {})
+        ver_obj = info.get("version") or {}
+        ver = ver_obj.get("name", "未知")
+        proto = ver_obj.get("protocol", "?")
+        players = info.get("players") or {}
         online = players.get("online", 0)
         max_p = players.get("max", "?")
-        desc = info.get("description", "")
-        if isinstance(desc, dict):
-            desc = desc.get("text", "")
+        desc = _extract_desc(info.get("description", ""))
         print(f"  [通过] 握手成功！延迟={info['_latency_ms']} ms")
         print(f"         版本={ver} (协议={proto}) | 在线={online}/{max_p} | 简介={desc}")
         return True
@@ -42,7 +51,13 @@ def check_target(label: str, host: str, port: int) -> bool:
 
 
 def main() -> None:
-    port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 25565
+    if len(sys.argv) > 1 and sys.argv[1].isdigit():
+        port = int(sys.argv[1])
+        if not 1 <= port <= 65535:
+            print(f"端口无效：{port}（需在 1～65535 之间）")
+            return
+    else:
+        port = 25565
     print("============================================================")
     print(f" MC 联机连通性自检（目标端口：{port}）")
     print("============================================================")

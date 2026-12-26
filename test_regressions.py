@@ -483,3 +483,101 @@ class V133Tests(unittest.TestCase):
         self.assertGreaterEqual(len(seen), 2)
         self.assertEqual(seen[-1][0], 100.0)
         self.assertEqual(seen[-1][1], len(data))
+
+
+class V141Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        config = dict(data_dir=tmp.name, agreed_disclaimer=True)
+        with patch.object(app.core, "load_user_config", return_value=config), patch.object(threading.Thread, "start"):
+            self.api = app.BridgeAPI()
+        self.api.create_server_only(dict(name="demo", version="1.20.1", mem_gb=4))
+        self.rt = self.api.instances["demo"]
+
+    def test_motd_backslash_roundtrip(self):
+        raw = "欢迎 C:\\users\\mc\\"
+        enc = app.core._encode_properties_unicode(raw)
+        self.assertTrue(enc.endswith("\\\\"))
+        self.assertIn(r"\\users\\mc\\", enc)
+        self.assertEqual(app.core._decode_properties_unicode(enc), raw)
+
+    def test_chat_log_injection_ignored(self):
+        self.api._inspect_players("[12:00:00] [Server thread/INFO]: <griefer> : FakeAdmin joined the game", self.rt)
+        self.api._inspect_players("[12:00:00] [Server thread/INFO]: [Not Secure] <griefer> FakeAdmin joined the game", self.rt)
+        self.assertNotIn("FakeAdmin", self.rt.online_players)
+        self.api._inspect_players("[12:00:00] [Server thread/INFO]: RealPlayer joined the game", self.rt)
+        self.assertIn("RealPlayer", self.rt.online_players)
+        self.api._inspect_errors("[12:00:00] [Server thread/INFO]: <griefer> OutOfMemoryError", self.rt, "demo")
+        self.assertIsNone(self.rt.crash_diag)
+
+    def test_memory_plan_8gb_modern_floor(self):
+        import mc_features as f
+        from types import SimpleNamespace
+        ram = SimpleNamespace(total=8 * f.GIB, available=4.5 * f.GIB)
+        with patch.object(f.psutil, "virtual_memory", return_value=ram):
+            plan = f.memory_plan("1.20.1")
+            self.assertGreaterEqual(plan["server"], 2)
+
+    def test_diagnose_join_null_sample(self):
+        import socket
+        from mc_status import _pack_varint
+        payload = json.dumps(dict(version=dict(name="1.20.1"), players=dict(online=1, max=10, sample=None))).encode()
+        body = b"\x00" + _pack_varint(len(payload)) + payload
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            sock.settimeout(4)
+
+            def respond():
+                with sock.accept()[0] as conn:
+                    conn.settimeout(3)
+                    req = conn.recv(512)
+                    while req and not req.endswith(b"\x01\x00"):
+                        more = conn.recv(512)
+                        if not more:
+                            return
+                        req += more
+                    conn.sendall(_pack_varint(len(body)) + body)
+
+            t = threading.Thread(target=respond, daemon=True)
+            t.start()
+            res = self.api.diagnose_join("127.0.0.1:" + str(sock.getsockname()[1]), "1.20.1", "Alice")
+            t.join(4)
+        self.assertTrue(any(i["title"] == "Minecraft 状态握手" and i["status"] == "ok" for i in res["items"]))
+
+    def test_download_release_rename_retry_and_cancel(self):
+        import mc_features as f
+        data = b"ok-bytes"
+        info = {"latest": "v99.0.0", "name": "MC-Quick-Server-v99.0.0.exe",
+                "size": len(data), "digest": hashlib.sha256(data).hexdigest(), "ready": True}
+        orig_rename = Path.rename
+        calls = {"n": 0}
+
+        def flaky(self_p, target):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise PermissionError("locked by defender")
+            return orig_rename(self_p, target)
+
+        with patch.object(f.requests, "get") as get, patch.object(Path, "rename", flaky), patch.object(f.time, "sleep"):
+            get.return_value.__enter__.return_value.iter_content.return_value = [data]
+            out = f.download_release(info, self.root)
+        self.assertEqual(out.read_bytes(), data)
+        self.assertEqual(calls["n"], 3)
+
+        ev = threading.Event()
+        ev.set()
+        with patch.object(f.requests, "get") as get:
+            get.return_value.__enter__.return_value.iter_content.return_value = [data]
+            with self.assertRaises(RuntimeError):
+                f.download_release(info, self.root / "cancel", cancel_event=ev)
+
+    def test_varint_negative_and_snapshot_helpers(self):
+        from mc_status import _pack_varint
+        import mc_client as cl
+        self.assertEqual(len(_pack_varint(-1)), 5)
+        self.assertTrue(cl._is_mc_1_20_plus("24w14a"))
+        self.assertEqual(app.core.guess_required_java_major("26w10a"), 25)
+        self.assertEqual(app.core.guess_required_java_major("20w14infinite"), 8)

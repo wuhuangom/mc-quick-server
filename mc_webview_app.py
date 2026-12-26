@@ -37,7 +37,7 @@ from mc_client import is_valid_username
 from mc_client import ClientManager, get_total_ram_gb, recommended_client_mem_gb
 
 APP_NAME = "MC 原版一键开服器"
-APP_VERSION = "v1.4.0"
+APP_VERSION = "v1.4.1"
 
 
 def _safe_int(val, default: int, lo: int | None = None, hi: int | None = None) -> int:
@@ -321,8 +321,16 @@ class BridgeAPI:
         self._release = None
         self._update_lock = threading.Lock()
         self._downloading_update = False
+        self._update_cancel = threading.Event()
         self._update_progress = {"downloading": False, "pct": 0.0, "done_mb": 0.0, "total_mb": 0.0}
+        self._pending_net_port: int | None = None
+        self._net_lock = threading.Lock()
         self._tray = None
+        self._tray_icon_bytes: bytes | None = None
+        try:
+            self._tray_icon_bytes = resource_path("ui/app.ico").read_bytes()
+        except OSError:
+            self._tray_icon_bytes = None
         self._client_limit = 0
         saved = self.user_cfg.get("data_dir", "")
         agreed = bool(self.user_cfg.get("agreed_disclaimer", False))
@@ -420,16 +428,27 @@ class BridgeAPI:
         self._inspect_tips(clean, rt, key)
         self._inspect_errors(clean, rt, key)
 
+    @staticmethod
+    def _strip_log_body(line: str) -> tuple[str, bool]:
+        """剥离服务端日志头，并返回 (正文, 是否为玩家聊天/公告行)"""
+        m = re.match(r"^(?:\[\d{2}:\d{2}:\d{2}\]\s*)?(?:\[[^\]\r\n]*?(?:INFO|WARN|ERROR|FATAL)\]:\s*)?(.*)$", line)
+        body = m.group(1) if m else line
+        is_chat = body.startswith(("<", "[Not Secure] <", "* ", "[Server] "))
+        return body, is_chat
+
     def _inspect_players(self, line: str, rt: ServerRuntime) -> None:
-        m_join = re.search(r":\s+([A-Za-z0-9_]{1,32})\s+joined the game", line)
+        body, is_chat = self._strip_log_body(line)
+        if is_chat:
+            return
+        m_join = re.fullmatch(r"([A-Za-z0-9_]{1,32})(?: \(formerly known as [A-Za-z0-9_]{1,32}\))? joined the game", body)
         if m_join:
             rt.online_players.add(m_join.group(1))
             return
-        m_left = re.search(r":\s+([A-Za-z0-9_]{1,32})\s+left the game", line)
+        m_left = re.fullmatch(r"([A-Za-z0-9_]{1,32}) left the game", body)
         if m_left:
             rt.online_players.discard(m_left.group(1))
             return
-        m_list = re.search(r"players online:\s*(.*)$", line, flags=re.I)
+        m_list = re.fullmatch(r"There are \d+ of a max of \d+ players online:\s*(.*)", body, flags=re.I)
         if m_list:
             names = [n.strip() for n in m_list.group(1).split(",") if re.match(r"^[A-Za-z0-9_]{1,32}$", n.strip())]
             rt.online_players = set(names)
@@ -642,6 +661,9 @@ class BridgeAPI:
         return None
 
     def _inspect_errors(self, line: str, rt: ServerRuntime, key: str) -> None:
+        _, is_chat = self._strip_log_body(line)
+        if is_chat:
+            return
         diag = self._match_crash_text(line)
         if diag and diag["code"] not in rt.alerted:
             rt.alerted.add(diag["code"])
@@ -661,9 +683,17 @@ class BridgeAPI:
                 self.active_key = ""
 
     def _suggest_free_port(self) -> int:
+        import socket as _sock
         used = {int(m.get("port", 25565)) for m in self.instance_metas.values()}
         p = 25565
-        while p in used and p < 26000:
+        while p < 26000:
+            if p not in used:
+                try:
+                    with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as s:
+                        s.bind(("127.0.0.1", p))
+                        return p
+                except OSError:
+                    pass
             p += 1
         return p
 
@@ -688,7 +718,7 @@ class BridgeAPI:
             "radmin_url": core.RADMIN_URL,
             "client_username": self.user_cfg.get("client_username", ""),
             "client_mem_gb": int(self.user_cfg.get("client_mem_gb", 0) or 0),
-            "client_mem_auto_gb": recommended_client_mem_gb(),
+            "client_mem_auto_gb": self.memory_advice("")["client"],
             "system_ram_gb": round(get_total_ram_gb(), 1),
             "client_auto_join": bool(self.user_cfg.get("client_auto_join", True)),
             "client_version": self.user_cfg.get("client_version", ""),
@@ -722,11 +752,18 @@ class BridgeAPI:
     def get_update_progress(self) -> dict:
         return dict(self._update_progress)
 
+    def cancel_update_download(self) -> dict:
+        if not self._downloading_update:
+            return {"ok": False, "error": "当前没有正在进行的更新下载"}
+        self._update_cancel.set()
+        return {"ok": True}
+
     def download_update(self, tag):
         with self._state_lock:
             if self._exiting or not self._update_lock.acquire(False):
                 return {"ok": False, "error": "正在处理更新或退出，请稍候"}
             self._downloading_update = True
+            self._update_cancel.clear()
             self._update_progress = {"downloading": True, "pct": 0.0, "done_mb": 0.0, "total_mb": 0.0}
         try:
             if not self._release or self._release["latest"] != tag or not self._release["ready"]:
@@ -743,7 +780,7 @@ class BridgeAPI:
                     "total_mb": round(total / 1048576, 2),
                 }
 
-            path = features.download_release(self._release, folder, progress=_prog)
+            path = features.download_release(self._release, folder, progress=_prog, cancel_event=self._update_cancel)
             self._update_progress = {"downloading": False, "pct": 100.0, "done_mb": total_mb, "total_mb": total_mb}
             try:
                 os.startfile(str(path.parent))
@@ -751,10 +788,13 @@ class BridgeAPI:
                 pass
             return {"ok": True, "path": str(path)}
         except Exception as exc:
+            if self._update_cancel.is_set():
+                return {"ok": False, "cancelled": True, "error": "已取消更新下载"}
             return {"ok": False, "error": f"下载失败，当前版本不受影响。{exc}"}
         finally:
             self._downloading_update = False
             self._update_progress["downloading"] = False
+            self._update_cancel.clear()
             self._update_lock.release()
 
     def disk_info(self):
@@ -880,18 +920,21 @@ class BridgeAPI:
         def add(status, title, detail, hint=""):
             items.append(dict(status=status, title=title, detail=detail, hint=hint))
 
-        user = username.strip()
+        user = str(username or "").strip()
         if not is_valid_username(user):
             add("warn", "角色名", "请填写 3～16 位英文、数字或下划线")
         try:
-            host, _, port = address.strip().partition(":")
-            port = int(port or "25565")
-            if not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host) or not 1 <= port <= 65535:
+            raw_addr = str(address or "").strip()
+            parsed = urllib.parse.urlsplit(f"//{raw_addr}")
+            host = (parsed.hostname or "").strip()
+            port = int(parsed.port or 25565)
+            is_ipv6 = ":" in host
+            if not host or (not is_ipv6 and not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host)) or not 1 <= port <= 65535:
                 raise ValueError()
         except ValueError:
             add("err", "联机地址", "请填写主机地址和正确端口，例如 127.0.0.1:25565")
             return {"items": items}
-        local = host in ("127.0.0.1", "localhost", self.lan_ip, self.radmin_ip)
+        local = host in ("127.0.0.1", "localhost", "::1", self.lan_ip, self.radmin_ip)
         names = set()
         rt = None
         if local:
@@ -909,14 +952,17 @@ class BridgeAPI:
             add("ok" if vpn else "warn", "Radmin VPN", f"本机地址 {vpn}" if vpn else "未检测到运行中的 VPN，请确认已加入房主的房间")
         try:
             info = mc_status_ping(host, port, timeout=3)
-            actual = str(info.get("version", {}).get("name", ""))
+            actual = str((info.get("version") or {}).get("name") or "")
             players = info.get("players") or {}
-            names.update(p.get("name", "") for p in players.get("sample", []) if isinstance(p, dict))
-            add("ok", "Minecraft 状态握手", f"{host}:{port} · {info['_latency_ms']} ms · 在线 {players.get('online','?')}/{players.get('max','?')}")
+            sample = players.get("sample") or []
+            names.update(p.get("name", "") for p in sample if isinstance(p, dict))
+            online_n = players.get("online")
+            max_n = players.get("max")
+            add("ok", "Minecraft 状态握手", f"{host}:{port} · {info['_latency_ms']} ms · 在线 {online_n if isinstance(online_n, int) else '?'}/{max_n if isinstance(max_n, int) else '?'}")
             same = actual and actual == version
             add("ok" if same else "warn", "版本对比", f"服务器 {actual or '未知'}，游戏 {version or '未选择'}",
                 "" if same else "请在启动游戏页选择与服务器一致的原版版本")
-            if players.get("max", 0) and players.get("online", 0) >= players["max"]:
+            if isinstance(max_n, int) and isinstance(online_n, int) and max_n > 0 and online_n >= max_n:
                 add("warn", "人数上限", "当前服务器已满")
         except Exception:
             add("err", "Minecraft 状态握手", "未收到有效状态回复", "请核对地址、端口、房主防火墙和开服状态。服务器也可能关闭了状态查询")
@@ -1148,7 +1194,7 @@ class BridgeAPI:
             pct = active_rt.progress_pct
             ptext = active_rt.progress_text
             active_running = active_rt.is_running()
-            active_busy = active_rt.busy or active_rt.restoring
+            active_busy = active_rt.busy or active_rt.restoring or active_rt.backing_up
         else:
             with self.global_lock:
                 total_logs = self.global_total
@@ -1251,31 +1297,44 @@ class BridgeAPI:
         return {"ok": False}
 
     def refresh_network(self, port: int = 25565) -> dict:
-        if self._net_busy:
-            return {"ok": True}
-        self._net_busy = True
+        p = _safe_int(port, 25565, 1, 65535)
+        with self._net_lock:
+            if self._net_busy:
+                self._pending_net_port = p
+                return {"ok": True}
+            self._net_busy = True
 
-        def worker():
+        def worker(initial_port: int):
+            cur_p = initial_port
             try:
-                a_r, c_r, lan = core.detect_radmin_and_lan_ips()
-                fw = core.check_firewall_rule(int(port))
-                self.radmin_ip = a_r
-                self.cached_radmin_ip = c_r
-                self.lan_ip = lan
-                self.fw_status[int(port)] = fw
-            finally:
-                self._net_busy = False
+                while True:
+                    a_r, c_r, lan = core.detect_radmin_and_lan_ips()
+                    fw = core.check_firewall_rule(cur_p)
+                    self.radmin_ip = a_r
+                    self.cached_radmin_ip = c_r
+                    self.lan_ip = lan
+                    self.fw_status[cur_p] = fw
+                    with self._net_lock:
+                        nxt = self._pending_net_port
+                        self._pending_net_port = None
+                        if nxt is None:
+                            self._net_busy = False
+                            return
+                        cur_p = nxt
+            except Exception:
+                with self._net_lock:
+                    self._net_busy = False
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, args=(p,), daemon=True).start()
         return {"ok": True}
 
     def allow_firewall(self, port: int = 25565) -> dict:
-        p = int(port)
+        p = _safe_int(port, 25565, 1, 65535)
 
         def worker():
             try:
                 core.add_firewall_rule_elevated(p)
-                self._log(f"[成功] 已触发 Windows 防火墙放行 TCP {p}")
+                self._log(f"[成功] 已放行 Windows 防火墙 TCP {p}")
             except Exception as e:
                 self._log(f"[提示] 防火墙放行未完成：{e}")
             self.refresh_network(p)
@@ -2025,7 +2084,8 @@ class BridgeAPI:
             self.custom_java = ""
             note = "已清除手动指定的 Java，恢复自动匹配"
         elif action == "bump_mem":
-            new_mem = min(16, max(2, int(meta.get("mem_gb", 4) or 4) + 2))
+            max_ram = max(2, min(16, int(get_total_ram_gb() * 0.75)))
+            new_mem = min(max_ram, max(2, int(meta.get("mem_gb", 4) or 4) + 2))
             meta["auto_mem"] = False
             meta["mem_gb"] = new_mem
             self._save_meta(target, meta)
@@ -2057,7 +2117,7 @@ class BridgeAPI:
                 if not fp.is_file():
                     continue
                 try:
-                    _json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+                    _json.loads(fp.read_text(encoding="utf-8-sig"))
                 except Exception:
                     try:
                         shutil.copy2(fp, sdir / f"{fn}.bak")
@@ -2361,12 +2421,16 @@ class BridgeAPI:
     def _restore_worker(self, rt, zp, meta):
         target, sdir = rt.key, rt.server_dir
         rt.progress_text = f"正在检查备份 {zp.name}..."
-        restart = False
+        running = False
         try:
             with tempfile.TemporaryDirectory(dir=sdir, prefix=".restore-") as tmp:
                 stage = Path(tmp) / "world"
                 stage.mkdir()
                 self._stage_world(zp, stage)
+                world = sdir / "world"
+                if world.exists():
+                    pre_need = sum(fp.stat().st_size for fp in world.rglob("*") if fp.is_file() and fp.name.lower() != "session.lock")
+                    core.check_space(sdir, pre_need)
                 running = rt.is_running()
                 if running:
                     self.stop_server(target)
@@ -2375,29 +2439,34 @@ class BridgeAPI:
                     if time.monotonic() > deadline:
                         raise RuntimeError("服务器尚未完全退出，已中止回档")
                     time.sleep(0.1)
-                world = sdir / "world"
                 old = sdir / (".previous-" + uuid.uuid4().hex)
                 if world.exists():
                     pre = self._backup_path(sdir, "pre_restore")
                     partial = pre.with_suffix(".part")
                     try:
-                        with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED) as out:
-                            for fp in world.rglob("*"):
-                                if fp.is_file() and fp.name.lower() != "session.lock":
-                                    out.write(fp, fp.relative_to(sdir))
+                        with rt.monitor._scan_lock:
+                            with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED) as out:
+                                for fp in world.rglob("*"):
+                                    if fp.is_file() and fp.name.lower() != "session.lock":
+                                        out.write(fp, fp.relative_to(sdir))
                         with zipfile.ZipFile(partial) as check:
                             if check.testzip():
                                 raise RuntimeError("保护备份校验失败")
                         partial.rename(pre)
                     finally:
-                        partial.unlink(missing_ok=True)
-                    world.rename(old)
+                        try:
+                            partial.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    with rt.monitor._scan_lock:
+                        world.rename(old)
                 try:
                     stage.rename(world)
                 except Exception:
                     if old.exists():
                         old.rename(world)
                     raise
+                rt.monitor.invalidate()
                 if old.exists():
                     try:
                         shutil.rmtree(old)
@@ -2409,6 +2478,8 @@ class BridgeAPI:
         except Exception as exc:
             rt.progress_text = "回档失败"
             self._log(f"[错误] 回档失败：{exc}", key=target)
+            if running and rt.proc is None and (sdir / "world").exists():
+                restart = True
         finally:
             with self._state_lock:
                 rt.restoring = False
@@ -2441,18 +2512,27 @@ class BridgeAPI:
     def apply_scanned_root(self, path_str: str) -> dict:
         if self._exiting or not self._can_switch_root():
             return {"ok": False, "error": "请先关闭游戏和服务器，等待部署、备份或回档完成后再更换目录"}
-        if not Path(path_str).is_dir():
+        raw = str(path_str or "").strip()
+        if not raw or not Path(raw).is_dir():
             return {"ok": False, "error": "目录已不存在，请重新扫描"}
-        result = self.confirm_setup_dir(path_str)
+        result = self.confirm_setup_dir(raw)
         if not result["ok"]:
             return result
         sroot = self.server_root
-        self._log(f"[成功] 已导入存档目录：{sroot}")
+        self._log(f"[成功] 已导入存档目录：{sroot}（原目录文件未被删除）")
         return {"ok": True, "server_root": str(sroot)}
 
     def use_scanned_jar(self, jar_path: str) -> dict:
+        raw = str(jar_path or "").strip()
+        if not raw or raw.startswith("\\\\"):
+            return {"ok": False, "error": "不支持网络路径或空路径"}
+        p = Path(raw)
+        if not p.is_file() or p.suffix.lower() != ".jar":
+            return {"ok": False, "error": "请选择有效的本地 .jar 服务端文件"}
         self.custom_target = self.active_key
-        self.custom_jar = jar_path
+        self.custom_jar = str(p)
+        self._log(f"[成功] 已选用服务端核心：{p}")
+        return {"ok": True, "name": p.name}
         self._log(f"[成功] 已选用服务端核心：{jar_path}")
         return {"ok": True, "name": Path(jar_path).name}
 
@@ -2636,13 +2716,16 @@ class BridgeAPI:
                 self._validate_level(stage)
                 if dst_world.exists():
                     backup_name = f"world_backup_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
-                    dst_world.rename(srv_dir / backup_name)
+                    with rt.monitor._scan_lock if rt else threading.Lock():
+                        dst_world.rename(srv_dir / backup_name)
                 try:
                     stage.rename(dst_world)
                 except Exception:
                     if backup_name:
                         (srv_dir / backup_name).rename(dst_world)
                     raise
+                if rt:
+                    rt.monitor.invalidate()
             self._log(f"[成功] 已导入本地世界存档：{world_src.name} → {srv_dir.name}\\world" + (f"（原存档已自动备份为 {backup_name}）" if backup_name else ""))
             return {
                 "ok": True,
@@ -2729,6 +2812,7 @@ class BridgeAPI:
 
     def minimize_to_tray(self):
         try:
+            import io as _io
             import pystray
             from PIL import Image
             if self._tray is None:
@@ -2756,12 +2840,21 @@ class BridgeAPI:
                         self.win_close()
                     threading.Thread(target=_do_exit, daemon=True).start()
 
-                tray = pystray.Icon("MCQuickServer", Image.open(resource_path("ui/app.ico")),
+                img = Image.open(_io.BytesIO(self._tray_icon_bytes)) if self._tray_icon_bytes else Image.open(resource_path("ui/app.ico"))
+                tray = pystray.Icon("MCQuickServer", img,
                                     f"{APP_NAME} {APP_VERSION}",
                                     pystray.Menu(pystray.MenuItem("打开控制台", restore, default=True),
                                                  pystray.MenuItem("安全关服并退出", exit_from_tray)))
                 self._tray = tray
-                threading.Thread(target=tray.run, args=(ready,), daemon=True).start()
+
+                def _run_tray():
+                    try:
+                        tray.run(ready)
+                    finally:
+                        if self._tray is tray:
+                            self._tray = None
+
+                threading.Thread(target=_run_tray, daemon=True).start()
             else:
                 self._tray.visible = True
                 self._window.hide()
@@ -2800,6 +2893,14 @@ class BridgeAPI:
 
 
 def main() -> None:
+    if "--self-check" in sys.argv:
+        assert webview is not None, "pywebview unavailable"
+        assert resource_path("ui/index.html").is_file(), "ui/index.html missing"
+        assert resource_path("ui/app.ico").is_file(), "ui/app.ico missing"
+        import pystray  # noqa: F401
+        from PIL import Image  # noqa: F401
+        print(f"SELF_CHECK_OK {APP_VERSION}")
+        return
     guard = features.InstanceGuard(core.user_config_path())
     if not guard.primary:
         return
@@ -2866,6 +2967,10 @@ def main() -> None:
                 return
             revealed["done"] = True
         try:
+            safety_timer.cancel()
+        except Exception:
+            pass
+        try:
             # 1. 先确保进度条真正滑到 100% 并画出来，期间主窗口保持隐藏绝不抢跑
             splash.finish_to_full(wait=1.5)
             # 2. 进度条已显示 100% 后，再在下方显示主窗口让 WebView2 完成首帧绘制
@@ -2902,9 +3007,18 @@ def main() -> None:
             with api._state_lock:
                 active = [rt for rt in api.instances.values() if rt.occupied()]
                 writing = any(rt.backing_up or rt.restoring for rt in active)
-            if writing or api.client.busy or api._downloading_update:
-                message(None, "备份、回档、更新下载或客户端下载尚未完成，请稍后再退出。", APP_NAME, 0x10040)
+            if writing or api.client.busy:
+                message(None, "备份、回档或客户端下载尚未完成，请稍后再退出。", APP_NAME, 0x10040)
                 return False
+            if api._downloading_update:
+                ans = message(None, "正在下载新版程序，退出将取消本次更新下载。确定退出？", APP_NAME, 0x10124)
+                if ans != 6:
+                    return False
+                api.cancel_update_download()
+            if api.client.is_running():
+                ans = message(None, "内置客户端游戏仍在运行中，建议先关闭游戏再退出启动器。仍要继续退出？", APP_NAME, 0x10124)
+                if ans != 6:
+                    return False
             if active:
                 answer = message(None, "退出将取消正在部署的任务，并保存和关闭所有运行中的服务器。确定退出？",
                                  APP_NAME, 0x10124)
@@ -2914,7 +3028,17 @@ def main() -> None:
                     if api.shutdown_gracefully():
                         win.destroy()
                     else:
-                        message(None, "任务尚未结束，窗口已保留。请查看控制台并稍后再试。", APP_NAME, 0x10030)
+                        force = message(None, "服务器未能及时响应安全关服，是否强制结束残留进程并退出？", APP_NAME, 0x10124)
+                        if force == 6:
+                            with api._state_lock:
+                                for rt in list(api.instances.values()):
+                                    if rt.proc is not None and rt.proc.poll() is None:
+                                        try:
+                                            rt.proc.kill()
+                                        except Exception:
+                                            pass
+                                api._shutting_down = True
+                            win.destroy()
                 threading.Thread(target=finish, daemon=True).start()
                 return False
             if not api.shutdown_gracefully():

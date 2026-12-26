@@ -33,7 +33,7 @@ jobs:
       - name: Syntax check and unit tests
         shell: pwsh
         run: |
-          python -m py_compile mc_quick_server.py mc_client.py mc_features.py mc_status.py mc_webview_app.py test_features.py test_stability.py test_regressions.py
+          python -m py_compile mc_quick_server.py mc_client.py mc_features.py mc_status.py mc_webview_app.py test_mc_connect.py test_features.py test_stability.py test_regressions.py
           python -m unittest discover -v
 
       - name: Determine release tag and verify version
@@ -43,7 +43,7 @@ jobs:
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
             $tag = $env:GITHUB_REF_NAME
           } else {
-            $tag = python -c "import mc_webview_app as a; print(a.APP_VERSION)"
+            $tag = python -c "import re; s=open('mc_webview_app.py', encoding='utf-8').read(); print(re.search(r'^APP_VERSION\s*=\s*\"(v[^\"]+)\"', s, re.M).group(1))"
           }
           if ($tag -notmatch '^v\d+\.\d+(?:\.\d+)?$') {
             throw "Invalid release tag format: $tag"
@@ -51,7 +51,7 @@ jobs:
           $env:RELEASE_TAG = $tag
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            python -c "import os, mc_webview_app as a; t=os.environ['RELEASE_TAG']; assert a.APP_VERSION == t, f'APP_VERSION ({a.APP_VERSION}) != tag ({t})'"
+            python -c "import os, re; s=open('mc_webview_app.py', encoding='utf-8').read(); v=re.search(r'^APP_VERSION\s*=\s*\"(v[^\"]+)\"', s, re.M).group(1); t=os.environ['RELEASE_TAG']; assert v == t, f'APP_VERSION ({v}) != tag ({t})'"
           }
 
       - name: Build single-file EXE with PyInstaller
@@ -59,11 +59,13 @@ jobs:
         shell: pwsh
         run: |
           $name = "MC-Quick-Server-$env:RELEASE_TAG"
-          pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --hidden-import=pystray._win32 --exclude-module=numpy --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="$name" mc_webview_app.py
+          pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --hidden-import=pystray._win32 --hidden-import=PIL.IcoImagePlugin --hidden-import=PIL.PngImagePlugin --exclude-module=numpy --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="$name" mc_webview_app.py
           $exe = "dist\$name.exe"
           if (-not (Test-Path $exe)) { throw "EXE not found: $exe" }
           $len = (Get-Item $exe).Length
           if ($len -lt 10MB) { throw "EXE unexpectedly small: $len bytes" }
+          $check = Start-Process -FilePath (Resolve-Path $exe) -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow
+          if ($check.ExitCode -ne 0) { throw "EXE self-check failed with exit code $($check.ExitCode)" }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           "EXE_PATH=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "EXE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

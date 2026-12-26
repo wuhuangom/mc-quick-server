@@ -24,7 +24,7 @@
 
 ---
 
-> 当前版本：**v1.4.0**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.4.1**（仅支持 Windows 10 / 11，64 位）
 
 ## 界面预览
 
@@ -36,6 +36,14 @@
 
 ### 内置原版离线客户端（口令直连与进服检测）
 ![启动游戏](docs/images/screenshot-client.png)
+
+## v1.4.1 稳定性与细节修复
+
+- **欢迎语（MOTD）与配置安全加固**：修复反斜杠 `\` 未转义导致 Java 解析 `server.properties` 崩溃或吞掉下一行配置的问题；读取配置兼容 UTF-8 BOM 与旧版 GBK/GB18030 编码，不再乱码或误报损坏；合法低视距允许设为 `2`。
+- **防止玩家聊天伪造在线名单与崩溃横幅**：日志解析剥离系统日志头并跳过 `<玩家名>` 等公屏聊天行，杜绝恶意聊天污染「在线玩家 & OP」列表或误弹崩溃修复横幅。
+- **内置客户端诊断与兼容性升级**：合并捕获游戏 `stdout/stderr`，闪退时可在客户端日志看到真实报错原因；支持 `23w14a+` 周快照与 IPv6 自动直连；补齐 `1.7.10` 等老版本 `virtual/legacy` 音效映射与中文路径纯 ASCII `natives` 临时目录；过滤 Windows x64 冗余 `arm64/x86` 运行库，并在下载结束时统一关闭连接池。
+- **下载、防火墙与更新体验修复**：UAC 取消授权不再虚假提示“放行成功”；Radmin 进程改用 `tasklist` 快速检测避免冷启动误判，局域网 IP 过滤虚拟网卡；更新下载支持取消、杀软扫描锁 `PermissionError` 短重试，并在 `asset.digest` 尚未生成时回退提取正文 SHA-256；自动内存给 8GB 电脑现代原版服保底 `2 GB`。
+- **前端界面与交互修复**：修复默认「极简白」主题下控制台标题隐形与红/黄按钮变灰白；修复「启动游戏」联机地址框被轮询覆盖无法粘贴、已装版本列表重绘吞点击、复制口令优先用了历史残留 IP、删除确认框标题被污染及中文输入法回车误发半截指令；导入本地存档前增加二次确认提示；新增 `--self-check` 打包后启动自检。
 
 ## v1.4.0 更新说明
 
@@ -97,7 +105,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.4.0.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.4.1.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -119,7 +127,7 @@ pip install -r requirements.txt
 python mc_webview_app.py
 
 # 3. 本地打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.4.0" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --hidden-import=PIL.IcoImagePlugin --hidden-import=PIL.PngImagePlugin --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.4.1" mc_webview_app.py
 ```
 
 > 推送 `vX.Y.Z` 格式的 Git 标签后，GitHub Actions 会自动运行测试、校验版本号、打包 EXE 并发布对应 Release。
