@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://github.com/wuhuangom/mc-quick-server/releases/latest"><img src="https://img.shields.io/github/v/release/wuhuangom/mc-quick-server?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=10b981" alt="最新版本" /></a>
-  <a href="https://github.com/wuhuangom/mc-quick-server/releases"><img src="https://img.shields.io/github/downloads/wuhuangom/mc-quick-server/total?label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&color=2563eb" alt="累计下载" /></a>
   <a href="https://github.com/wuhuangom/mc-quick-server/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/wuhuangom/mc-quick-server/release.yml?branch=main&label=%E8%87%AA%E5%8A%A8%E6%9E%84%E5%BB%BA" alt="自动构建" /></a>
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%7C%2011%2064--bit-0ea5e9" alt="Windows 10/11 64-bit" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuhuangom/mc-quick-server?label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE" alt="MIT License" /></a>
