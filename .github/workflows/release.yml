@@ -48,6 +48,7 @@ jobs:
           if ($tag -notmatch '^v\d+\.\d+(?:\.\d+)?$') {
             throw "Invalid release tag format: $tag"
           }
+          $env:RELEASE_TAG = $tag
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
             python -c "import os, mc_webview_app as a; t=os.environ['RELEASE_TAG']; assert a.APP_VERSION == t, f'APP_VERSION ({a.APP_VERSION}) != tag ({t})'"
