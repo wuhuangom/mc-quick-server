@@ -1608,9 +1608,22 @@ def write_start_bat(server_dir: Path, java_exe: Path, jar_name: str, mem_gb: int
     (server_dir / "start_server.bat").write_bytes(bat_content.encode("utf-8"))
 
 
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def sanitize_instance_name(name: str) -> str:
-    """将存档名转换为安全的 Windows 文件夹名"""
+    """将存档名转换为安全的 Windows 文件夹名（拦截保留设备名并限制长度）"""
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name.strip()).strip(". ")
+    cleaned = cleaned[:48].rstrip(". ")
+    if not cleaned:
+        return "my_server"
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        cleaned = f"mc_{cleaned}"[:48].rstrip(". ")
     return cleaned or "my_server"
 
 

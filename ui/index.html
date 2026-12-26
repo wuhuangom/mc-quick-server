@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.3.2</title>
+<title>MC 原版一键开服器 v1.4.0</title>
 <style>
   :root {
     --bg: #070b14;
@@ -871,7 +871,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.3.2</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.4.0</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -884,7 +884,7 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span id="tbTitleText">MC 原版一键开服器 v1.3.2</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.4.0</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" title="最小化到系统托盘" aria-label="最小化到系统托盘" onclick="hideInTray()">
@@ -918,7 +918,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub" id="brandVerText">v1.3.2 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.4.0 完整版</div>
       </div>
     </div>
 
@@ -974,6 +974,7 @@
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <select class="select" id="quickSaveSelect" style="width:230px" onchange="onQuickSelectSave(this.value)"></select>
+          <button class="btn" id="btnEditActiveSave" onclick="openEditSaveModal(STATE?.active_key)" disabled>配置</button>
           <button class="btn btn-blue" onclick="openNewModal()">+ 新建存档</button>
         </div>
       </div>
@@ -1342,6 +1343,7 @@
             </label>
             <div style="display:flex;gap:8px">
               <button class="btn btn-blue" id="joinTest" onclick="testJoin()">进服检测</button>
+              <button class="btn btn-amber" id="clCancelBtn" style="display:none" onclick="cancelClientDownload()">取消下载</button>
               <button class="btn btn-primary" id="clLaunchBtn" style="padding:10px 22px;font-size:13.5px" onclick="launchClient()">▶ 一键下载并启动游戏</button>
               <button class="btn btn-danger" id="clStopBtn" style="display:none" onclick="stopClient()">关闭游戏</button>
             </div>
@@ -1456,6 +1458,11 @@
   <div class="modal-title" id="newBuild"></div>
   <div class="guide-step" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto" id="buildNotes"></div>
   <div class="modal-desc" id="downloadStatus"></div>
+  <div id="updateProgWrap" style="display:none">
+    <div style="height:7px;background:rgba(148,163,184,0.18);border-radius:99px;overflow:hidden">
+      <div id="updateProgBar" style="height:100%;width:0%;background:var(--emerald);border-radius:99px;transition:width 0.2s"></div>
+    </div>
+  </div>
   <div class="modal-foot"><button class="btn" id="skipBtn" onclick="skipBuild()">跳过此版</button>
     <button class="btn" onclick="closeModal('updateModal')">稍后</button>
     <button class="btn btn-primary" id="fetchBtn" onclick="downloadBuild()">下载新版</button></div>
@@ -1610,6 +1617,59 @@
   </div>
 </div>
 
+<!-- 编辑已有存档配置 Modal -->
+<div class="modal-mask" id="editSaveModal">
+  <div class="modal">
+    <div class="modal-title">编辑存档配置</div>
+    <div class="field">
+      <label>显示名称</label>
+      <input class="input" id="esName" placeholder="例如：和室友生存" />
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label>MC 原版版本（不可更改）</label>
+        <input class="input mono" id="esVersion" readonly />
+      </div>
+      <div class="field">
+        <label>分配内存 (GB)</label>
+        <select class="select" id="esMem">
+          <option value="0" id="esAuto">自动分配</option>
+          <option value="2">2 GB</option>
+          <option value="4">4 GB</option>
+          <option value="6">6 GB</option>
+          <option value="8">8 GB</option>
+          <option value="12">12 GB</option>
+          <option value="16">16 GB</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label>端口（1~65535）</label>
+      <input class="input mono" id="esPort" type="number" min="1" max="65535" />
+    </div>
+    <label class="toggle-row" style="cursor:pointer">
+      <span>允许离线玩家进服（关闭正版验证）</span>
+      <span class="switch"><input type="checkbox" id="esOffline" /><span class="slider"></span></span>
+    </label>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('editSaveModal')">取消</button>
+      <button class="btn btn-primary" onclick="submitEditServer()">保存修改</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用确认 Modal -->
+<div class="modal-mask" id="confirmModal">
+  <div class="modal" style="width:420px">
+    <div class="modal-title" id="cfmTitle">请确认</div>
+    <div class="modal-desc" id="cfmDesc"></div>
+    <div class="modal-foot">
+      <button class="btn" id="cfmCancelBtn">取消</button>
+      <button class="btn btn-primary" id="cfmOkBtn">确认</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast-wrap" id="toastWrap"></div>
 
 <script>
@@ -1654,6 +1714,27 @@ function switchPage(id) {
 }
 
 function closeModal(id) { document.getElementById(id).classList.remove("show"); }
+
+let _confirmResolve = null;
+function askConfirm(title, desc, okText = "确认", danger = false) {
+  return new Promise(resolve => {
+    if (_confirmResolve) _confirmResolve(false);
+    _confirmResolve = resolve;
+    el("cfmTitle").textContent = title || "请确认";
+    el("cfmDesc").textContent = desc || "";
+    const okBtn = el("cfmOkBtn");
+    okBtn.textContent = okText;
+    okBtn.className = "btn " + (danger ? "btn-danger-solid" : "btn-primary");
+    const done = val => {
+      closeModal("confirmModal");
+      if (_confirmResolve === resolve) _confirmResolve = null;
+      resolve(val);
+    };
+    el("cfmCancelBtn").onclick = () => done(false);
+    okBtn.onclick = () => done(true);
+    el("confirmModal").classList.add("show");
+  });
+}
 
 function esc(s) {
   return String(s)
@@ -1745,14 +1826,32 @@ async function checkBuild(manual) {
 async function downloadBuild() {
   if (!releaseInfo.ready) return api().open_releases();
   downloading = el("fetchBtn").disabled = el("skipBtn").disabled = true;
+  el("updateProgWrap").style.display = "block";
+  el("updateProgBar").style.width = "0%";
   el("downloadStatus").textContent = "正在下载并校验，请勿退出启动器…";
+  const timer = setInterval(async () => {
+    try {
+      const p = await api().get_update_progress();
+      if (!p) return;
+      const pct = Math.max(0, Math.min(100, Number(p.pct || 0)));
+      el("updateProgBar").style.width = pct + "%";
+      if (p.downloading) {
+        const mb = p.total_mb > 0 ? `（${Number(p.done_mb || 0).toFixed(1)} / ${Number(p.total_mb).toFixed(1)} MB）` : "";
+        el("downloadStatus").textContent = `正在下载并校验：${pct.toFixed(1)}%${mb}，请勿退出启动器…`;
+      }
+    } catch (e) {}
+  }, 250);
   try {
     const r = await api().download_update(releaseInfo.latest);
+    el("updateProgBar").style.width = r.ok ? "100%" : "0%";
     const msg = r.ok ? "校验通过，已保存至 " + r.path + "。请安全关服并退出旧版后启动新版。" : r.error;
     el("downloadStatus").textContent = el("checkStatus").textContent = msg;
     toast(r.ok ? "下载校验通过" : "下载失败", r.ok ? "ok" : "err");
   } catch(e) { el("downloadStatus").textContent = "下载失败，请稍后重试"; }
-  finally { downloading = el("fetchBtn").disabled = el("skipBtn").disabled = false; }
+  finally {
+    clearInterval(timer);
+    downloading = el("fetchBtn").disabled = el("skipBtn").disabled = false;
+  }
 }
 function meter(id, pct) {
   const bar = el(id);
@@ -1825,7 +1924,8 @@ async function refreshDisk(warn = false) {
   if (warn && r.ok && r.free < 3) toast("磁盘剩余不足 3 GB，请在下载和备份前释放空间", "warn");
 }
 async function cleanParts() {
-  if (!confirm("仅删除本工具在服务器、Java 和客户端目录留下的未完成下载文件。确定清理？")) return;
+  const ok = await askConfirm("清理下载残留", "仅删除本工具在服务器、Java 和客户端目录留下的未完成下载文件。确定清理？", "确认清理", false);
+  if (!ok) return;
   const r = await api().clear_download_cache();
   if (!r.ok) return toast(r.error, "warn");
   toast("已清理 " + r.count + " 个文件，释放 " + r.mb + " MB" + (r.failed ? "，跳过 " + r.failed + " 个被占用文件" : ""));
@@ -2061,6 +2161,12 @@ async function stopClient() {
   else toast("已关闭游戏");
 }
 
+async function cancelClientDownload() {
+  const r = await api().cancel_client_download();
+  if (!r.ok) toast(r.error || "取消失败", "warn");
+  else toast("正在取消客户端下载…", "warn");
+}
+
 function deleteClientVer(id, actual, mismatch) {
   const tip = mismatch ? `（里面实际装的是 ${actual}）` : "";
   pendingDeleteKey = id;
@@ -2104,9 +2210,15 @@ async function pollClientState() {
 
     const btn = document.getElementById("clLaunchBtn");
     const stopBtn = document.getElementById("clStopBtn");
+    const cancelBtn = document.getElementById("clCancelBtn");
     btn.disabled = !!(cs.busy || cs.running);
     btn.textContent = cs.busy ? "正在准备 / 下载…" : (cs.running ? "游戏运行中" : "▶ 一键下载并启动游戏");
     stopBtn.style.display = cs.running ? "inline-flex" : "none";
+    if (cancelBtn) {
+      const showCancel = !!(cs.busy && cs.status === "downloading");
+      cancelBtn.style.display = showCancel ? "inline-flex" : "none";
+      cancelBtn.disabled = String(cs.progress_text || "").startsWith("正在取消");
+    }
 
     const wrap = document.getElementById("clInstalledWrap");
     const details = cs.installed_details || [];
@@ -2206,6 +2318,8 @@ function renderState(s, resetLogs) {
   }
   document.getElementById("btnStart").disabled = s.active_running || s.active_busy;
   document.getElementById("btnStop").disabled = !s.active_running;
+  const editActiveBtn = document.getElementById("btnEditActiveSave");
+  if (editActiveBtn) editActiveBtn.disabled = !s.active_key || s.active_running || s.active_busy;
 
   // Radmin 与地址
   const port = s.cur_port || 25565;
@@ -2286,13 +2400,14 @@ function renderState(s, resetLogs) {
       </div>
       <div class="save-meta">
         <span class="chip">${esc(i.version || "自定义")}</span>
-        <span class="chip">${i.mem_gb} GB</span>
+        <span class="chip">${i.auto_mem ? "自动 " + i.mem_gb + " GB" : i.mem_gb + " GB"}</span>
         <span class="chip">:${i.port}</span>
         <span class="chip">${i.offline_mode ? "支持离线" : "正版验证"}</span>
       </div>
       <div class="save-actions">
         <button class="btn btn-sm btn-primary" onclick="enterAndStart('${escJs(i.key)}')">${i.running ? "进入控制台" : "启动"}</button>
         ${i.running ? `<button class="btn btn-sm btn-danger" onclick="stopKey('${escJs(i.key)}')">关服</button>` : ""}
+        <button class="btn btn-sm" ${i.running || i.busy ? "disabled" : ""} onclick="openEditSaveModal('${escJs(i.key)}')">配置</button>
         <button class="btn btn-sm" onclick="backupKey('${escJs(i.key)}')">备份</button>
         <button class="btn btn-sm" onclick="openDirKey('${escJs(i.key)}')">目录</button>
         <button class="btn btn-sm btn-danger" ${i.running || i.busy ? "disabled" : ""} onclick="askDelete('${escJs(i.key)}','${escJs(i.name)}')">删除</button>
@@ -2408,6 +2523,52 @@ async function submitNewServer(autoStart = true) {
   switchPage("console");
   logCursor = 0; lastActiveKey = null;
   toast(`已创建并开始部署「${name}」`);
+}
+
+let editingSaveKey = "";
+async function openEditSaveModal(key) {
+  const target = key || STATE?.active_key;
+  const meta = STATE?.instances?.find(x => x.key === target);
+  if (!meta) return toast("请先选择一个存档", "warn");
+  if (meta.running || meta.busy) return toast("请先安全关服后再修改配置", "warn");
+  editingSaveKey = meta.key;
+  el("esName").value = meta.name || meta.key;
+  el("esVersion").value = meta.version || "自定义核心";
+  el("esPort").value = meta.port || 25565;
+  el("esOffline").checked = !!meta.offline_mode;
+  try {
+    const p = await api().memory_advice(meta.version || "");
+    el("esAuto").textContent = "自动分配 (" + p.server + " GB)";
+  } catch (e) {
+    el("esAuto").textContent = "自动分配";
+  }
+  const memVal = meta.auto_mem ? "0" : String(meta.mem_gb || 4);
+  setSelectValueEnsure("esMem", memVal);
+  el("editSaveModal").classList.add("show");
+}
+
+async function submitEditServer() {
+  if (!editingSaveKey) return;
+  const name = el("esName").value.trim();
+  const mem_gb = parseInt(el("esMem").value, 10) || 0;
+  const port = parseInt(el("esPort").value, 10);
+  const offline_mode = !!el("esOffline").checked;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return toast("端口号需在 1～65535 之间", "warn");
+  }
+  const r = await api().update_instance_config({
+    key: editingSaveKey,
+    name,
+    mem_gb,
+    auto_mem: mem_gb === 0,
+    port,
+    offline_mode,
+  });
+  if (!r || !r.ok) return toast((r && r.error) || "保存失败", "warn");
+  closeModal("editSaveModal");
+  toast("存档配置已保存");
+  await pollState();
+  if (currentPageId === "rules") loadRulesPage();
 }
 
 // 首次路径 Modal
@@ -2568,9 +2729,9 @@ async function refreshWhitelist() {
 async function changeWhitelist(action, name = "") {
   const key = whitelistKey;
   if (!key || key !== STATE?.active_key || whitelistBusy) return;
-  if (action === "off" && !confirm("关闭「" + key + "」的白名单后，任何能连接此服的人都可能加入。确定仅在可信网络内使用并关闭吗？")) return;
-  if (action === "on" && !confirm("开启后，名单外的普通玩家将无法加入「" + key + "」。确定开启？")) return;
-  if (action === "remove" && !confirm("确定从白名单移除 " + name + "？")) return;
+  if (action === "off" && !await askConfirm("关闭白名单", "关闭「" + key + "」的白名单后，任何能连接此服的人都可能加入。确定仅在可信网络内使用并关闭吗？", "确认关闭", true)) return;
+  if (action === "on" && !await askConfirm("开启白名单", "开启后，名单外的普通玩家将无法加入「" + key + "」。确定开启？", "确认开启", false)) return;
+  if (action === "remove" && !await askConfirm("移除玩家", "确定从白名单移除 " + name + "？", "确认移除", true)) return;
   whitelistBusy = true;
   try {
     const r = await api().whitelist_action(key, action, name);
@@ -2649,6 +2810,8 @@ async function quickEnv(act) {
 }
 
 async function saveServerPropsUI() {
+  const rawSpawn = document.getElementById("prSpawnProt").value.trim();
+  const rawPause = document.getElementById("prPauseEmpty").value.trim();
   const payload = {
     difficulty: document.getElementById("prDiff").value,
     gamemode: document.getElementById("prGm").value,
@@ -2656,8 +2819,8 @@ async function saveServerPropsUI() {
     max_players: parseInt(document.getElementById("prMaxPlayers").value, 10) || 20,
     view_distance: parseInt(document.getElementById("prViewDist").value, 10) || 10,
     simulation_distance: parseInt(document.getElementById("prSimDist").value, 10) || 10,
-    spawn_protection: parseInt(document.getElementById("prSpawnProt").value, 10),
-    pause_when_empty: parseInt(document.getElementById("prPauseEmpty").value, 10) || 0,
+    spawn_protection: rawSpawn === "" ? 16 : (Number.isNaN(parseInt(rawSpawn, 10)) ? 16 : parseInt(rawSpawn, 10)),
+    pause_when_empty: rawPause === "" ? 0 : (Number.isNaN(parseInt(rawPause, 10)) ? 0 : parseInt(rawPause, 10)),
     allow_flight: !!document.getElementById("prAllowFlight").checked,
     motd: document.getElementById("prMotd").value.trim(),
   };

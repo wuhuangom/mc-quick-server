@@ -346,3 +346,140 @@ class RegressionTests(unittest.TestCase):
         self.assertTrue(self.api.get_state()["whitelist_notice"])
         self.api._log_raw("[Server thread/INFO]: System chat: Whitelist is now turned off", "demo")
         self.assertFalse(self.api.get_state()["whitelist_notice"])
+
+
+class V133Tests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        config = {"data_dir": str(self.root), "agreed_disclaimer": True}
+        with patch.object(app.core, "load_user_config", return_value=config), \
+                patch.object(threading.Thread, "start"):
+            self.api = app.BridgeAPI()
+        save = patch.object(app.core, "save_user_config")
+        save.start()
+        self.addCleanup(save.stop)
+        self.cfg = {"name": "demo", "version": "1.20.1", "port": 25565, "mem_gb": 4}
+        self.assertTrue(self.api.create_server_only(self.cfg)["ok"])
+        self.rt = self.api.instances["demo"]
+        self.dir = self.rt.server_dir
+
+    def test_client_offline_uuid_matches_vanilla(self):
+        import mc_client
+        self.assertEqual(mc_client.offline_uuid("TestUser42"), "15538551-699e-3967-9e12-5256ea9a6a7a")
+
+    def test_save_server_props_none_and_zero(self):
+        props_path = self.dir / "server.properties"
+        for val, expected in ((None, "16"), ("", "16"), (0, "0"), ("0", "0")):
+            res = self.api.save_server_props({"spawn_protection": val, "pause_when_empty": None}, "demo")
+            self.assertTrue(res["ok"])
+            self.assertIn(f"spawn-protection={expected}", props_path.read_text(encoding="utf-8"))
+            self.assertIn("pause-when-empty-seconds=0", props_path.read_text(encoding="utf-8"))
+
+    def test_sanitize_reserved_and_long_names(self):
+        reserved = {"CON", "PRN", "AUX", "NUL", "COM1", "LPT9"}
+        for raw in ("CON", "aux", "nul.txt", "COM1", "LPT9"):
+            cleaned = app.core.sanitize_instance_name(raw)
+            self.assertNotIn(cleaned.split(".", 1)[0].upper(), reserved)
+            self.assertLessEqual(len(cleaned), 48)
+        self.assertEqual(app.core.sanitize_instance_name(""), "my_server")
+        long_cleaned = app.core.sanitize_instance_name("a" * 120)
+        self.assertEqual(len(long_cleaned), 48)
+
+    def test_open_url_scheme_whitelist(self):
+        with patch.object(app.webbrowser, "open") as wb_open:
+            for bad in ("file:///C:/Windows/System32/calc.exe", "cmd:test", "javascript:alert(1)", ""):
+                res = self.api.open_url(bad)
+                self.assertFalse(res["ok"])
+            wb_open.assert_not_called()
+            ok = self.api.open_url("https://github.com/wuhuangom/mc-quick-server")
+            self.assertTrue(ok["ok"])
+            wb_open.assert_called_once_with("https://github.com/wuhuangom/mc-quick-server")
+
+    def test_update_instance_config(self):
+        props_path = self.dir / "server.properties"
+        props_path.write_text("white-list=true\nenforce-whitelist=true\n", encoding="utf-8")
+        res = self.api.update_instance_config({
+            "key": "demo",
+            "name": "新名称",
+            "port": 25570,
+            "mem_gb": 8,
+            "auto_mem": False,
+            "offline_mode": False,
+        })
+        self.assertTrue(res["ok"])
+        meta = self.api.instance_metas["demo"]
+        self.assertEqual(meta["name"], "新名称")
+        self.assertEqual(meta["port"], 25570)
+        self.assertEqual(meta["mem_gb"], 8)
+        self.assertFalse(meta["auto_mem"])
+        self.assertFalse(meta["offline_mode"])
+        text = props_path.read_text(encoding="utf-8")
+        self.assertIn("server-port=25570", text)
+        self.assertIn("online-mode=true", text)
+        self.assertIn("white-list=true", text)
+
+        self.rt.proc = Mock()
+        self.rt.proc.poll.return_value = None
+        self.assertFalse(self.api.update_instance_config({"key": "demo", "port": 25571})["ok"])
+        self.rt.proc = None
+        self.rt.busy = True
+        self.assertFalse(self.api.update_instance_config({"key": "demo", "port": 25571})["ok"])
+        self.rt.busy = False
+
+        self.assertTrue(self.api.create_server_only({"name": "other", "version": "1.20.1", "port": 25580})["ok"])
+        other_rt = self.api.instances["other"]
+        other_rt.proc = Mock()
+        other_rt.proc.poll.return_value = None
+        self.assertFalse(self.api.update_instance_config({"key": "demo", "port": 25580})["ok"])
+
+    def test_concurrent_write_stdin(self):
+        with self.assertRaises(RuntimeError):
+            self.rt.write_stdin("list\n")
+        written = []
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.stdin.write.side_effect = lambda s: written.append(s)
+        self.rt.proc = proc
+
+        def send(_):
+            self.rt.write_stdin("list\n")
+
+        with ThreadPoolExecutor(10) as pool:
+            list(pool.map(send, range(10)))
+        self.assertEqual(len(written), 10)
+        self.assertEqual(proc.stdin.flush.call_count, 10)
+
+    def test_client_cancel_download(self):
+        c = self.api.client
+        c.busy = True
+        c.status = "downloading"
+        c._get_download_source = lambda: "official"
+        c._get_version_meta = lambda _: {"url": "https://example.invalid/v.json", "sha1": "0" * 40}
+        self.assertTrue(c.cancel_download()["ok"])
+        c._worker("1.20.1", "Player1", 4, "", "")
+        self.assertEqual(c.status, "idle")
+        self.assertFalse(c.busy)
+        self.assertFalse(c.cancel_event.is_set())
+        self.assertFalse(list(c.mc_dir.rglob("*.part.*")))
+
+    def test_release_download_progress_callback(self):
+        import mc_features as f
+        data = b"hello world" * 10
+        info = {
+            "latest": "v99.0.0",
+            "name": "MC-Quick-Server-v99.0.0.exe",
+            "size": len(data),
+            "digest": hashlib.sha256(data).hexdigest(),
+            "ready": True,
+        }
+        seen = []
+        with patch.object(f.requests, "get") as get:
+            resp = get.return_value.__enter__.return_value
+            resp.iter_content.return_value = [data[:50], data[50:]]
+            path = f.download_release(info, self.root, progress=lambda pct, done, total: seen.append((pct, done, total)))
+        self.assertEqual(path.read_bytes(), data)
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertEqual(seen[-1][0], 100.0)
+        self.assertEqual(seen[-1][1], len(data))

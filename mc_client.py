@@ -62,7 +62,9 @@ def recommended_client_mem_gb() -> int:
 
 
 def offline_uuid(username: str) -> str:
-    return str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{username}"))
+    import hashlib
+    digest = hashlib.md5(f"OfflinePlayer:{username}".encode("utf-8"), usedforsecurity=False).digest()
+    return str(uuid.UUID(bytes=digest, version=3))
 
 
 def is_valid_username(name: str) -> bool:
@@ -100,6 +102,7 @@ class ClientManager:
         self._max_progress: int = 100
         self._cur_progress: int = 0
         self._last_error: str = ""
+        self.cancel_event = threading.Event()
 
     @property
     def mc_dir(self) -> Path:
@@ -262,6 +265,7 @@ class ClientManager:
         except Exception:
             mem_gb = 4
 
+        self.cancel_event.clear()
         self.busy = True
         self._last_error = ""
         self.status = "downloading"
@@ -316,7 +320,7 @@ class ClientManager:
             self.progress_pct = min(94, 88 + pct * .06)
             self.progress_text = f"Java {req_major}: {text}"
 
-        return str(core.install_java(runtime_root, req_major, progress, self._log))
+        return str(core.install_java(runtime_root, req_major, progress, self._log, self.cancel_event))
 
     def _ensure_files(self, version, mc_dir_str):
         # Recheck installed files even after interrupted installations.
@@ -486,6 +490,7 @@ class ClientManager:
                         progress_cb=lambda pct, txt: setattr(self, "progress_pct", max(5.0, min(88.0, 5.0 + pct * 0.83))) or setattr(self, "progress_text", f"{Path(path).name}: {txt}"),
                         log_cb=lambda m: self._log(m, "info"),
                         timeout=25,
+                        stop_flag=self.cancel_event,
                         workers=32,
                         slow_abort_mb=1.0 if has_alt else 0.0,
                     )
@@ -524,6 +529,8 @@ class ClientManager:
                     else:
                         with open(tmp_p, "wb") as f:
                             for chunk in r.iter_content(chunk_size=1024 * 64):
+                                if self.cancel_event.is_set():
+                                    raise RuntimeError("已取消客户端下载")
                                 if chunk:
                                     f.write(chunk)
                     if sha1:
@@ -543,11 +550,15 @@ class ClientManager:
                 r.close()
 
         def _mirrored_dl(url, path, callback=None, sha1=None, lzma_compressed=False, session=None, minecraft_directory=None, overwrite=False):
+            if self.cancel_event.is_set():
+                raise RuntimeError("已取消客户端下载")
             if callback is None:
                 callback = {}
             if minecraft_directory is not None:
                 _mll_helper.check_path_inside_minecraft_directory(minecraft_directory, path)
             with _get_path_lock(path):
+                if self.cancel_event.is_set():
+                    raise RuntimeError("已取消客户端下载")
                 if os.path.isfile(path) and not overwrite and (local_metadata or Path(path).name != f"{version}.json"):
                     if sha1 is None:
                         return False
@@ -674,12 +685,16 @@ class ClientManager:
             self._ensure_files(version, mc_dir_str)
 
             # 2. 匹配或自动下载对应版本 Java
+            if self.cancel_event.is_set():
+                raise RuntimeError("已取消客户端下载")
             req_java = self._guess_java_major(version)
             self.progress_pct = 90.0
             self.progress_text = f"正在匹配 Java {req_java}…"
             java_exe = str(core.java_binary(self._ensure_java(req_java, custom_java)))
 
             # 3. 构造离线启动参数
+            if self.cancel_event.is_set():
+                raise RuntimeError("已取消客户端下载")
             self.status = "launching"
             self.progress_pct = 95.0
             self.progress_text = "正在拉起游戏窗口…"
@@ -691,7 +706,7 @@ class ClientManager:
                 "executablePath": java_exe,
                 "gameDirectory": mc_dir_str,
                 "launcherName": "MCQuickServer",
-                "launcherVersion": "1.3.2",
+                "launcherVersion": "1.4.0",
                 "jvmArguments": [f"-Xmx{mem_gb}G", f"-Xms{min(1, mem_gb)}G"],
             }
 
@@ -744,12 +759,28 @@ class ClientManager:
             self.progress_text = f"MC {version} 运行中（{username}）"
             self._log(f"[成功] 已启动 Minecraft {version}！请稍候几秒等待游戏窗口出现。", "ok")
         except Exception as e:
-            self.status = "error"
-            self._last_error = str(e)
-            self.progress_text = f"启动失败：{e}"
-            self._log(f"[错误] 启动游戏失败：{e}", "err")
+            if self.cancel_event.is_set() or "取消" in str(e):
+                self.status = "idle"
+                self._last_error = ""
+                self.progress_pct = 0.0
+                self.progress_text = "已取消下载"
+                self._log("[提示] 客户端下载已取消（已下载的完整文件会保留，下次可继续）", "warn")
+            else:
+                self.status = "error"
+                self._last_error = str(e)
+                self.progress_text = f"启动失败：{e}"
+                self._log(f"[错误] 启动游戏失败：{e}", "err")
         finally:
             self.busy = False
+            self.cancel_event.clear()
+
+    def cancel_download(self) -> dict:
+        if not self.busy or self.status != "downloading":
+            return {"ok": False, "error": "当前没有正在进行的客户端下载"}
+        self.cancel_event.set()
+        self.progress_text = "正在取消下载…"
+        self._log("[提示] 正在取消客户端下载，请稍候…", "warn")
+        return {"ok": True}
 
     def stop_client(self) -> dict:
         if not self.is_running():

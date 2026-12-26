@@ -43,7 +43,15 @@ def check_release(current):
                 ready=ready, digest=digest[7:].lower() if ready else "", size=size, name=name)
 
 
-def download_release(info, destination):
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_release(info, destination, progress=None):
     tag = info["latest"]
     version_tuple(tag)
     name = f"MC-Quick-Server-{tag}.exe"
@@ -52,7 +60,9 @@ def download_release(info, destination):
     destination.mkdir(parents=True, exist_ok=True)
     target = destination / name
     if target.exists():
-        if hashlib.sha256(target.read_bytes()).hexdigest() == info["digest"]:
+        if _sha256_file(target) == info["digest"]:
+            if progress is not None and info["size"] > 0:
+                progress(100.0, info["size"], info["size"])
             return target
         raise ValueError("目标目录中已有同名文件，请先移走该文件")
     sha = hashlib.sha256()
@@ -69,6 +79,8 @@ def download_release(info, destination):
                     raise ValueError("下载大小异常")
                 sha.update(chunk)
                 out.write(chunk)
+                if progress is not None and info["size"] > 0:
+                    progress(round(total * 100.0 / info["size"], 1), total, info["size"])
         if total != info["size"] or sha.hexdigest() != info["digest"]:
             raise ValueError("文件不完整或 SHA-256 校验失败")
         partial.rename(target)

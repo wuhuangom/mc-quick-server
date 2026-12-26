@@ -1,8 +1,50 @@
-# MC 原版一键开服器
+<p align="center">
+  <img src="docs/images/logo.svg" width="84" alt="MC 原版一键开服器" />
+</p>
 
-面向 Windows 的 **Minecraft Java 版原版一键开服与离线联机工具**，适配 **Radmin VPN** 虚拟局域网，帮房主和朋友省去繁琐的命令行、Java 环境配置和端口映射折腾。
+<h1 align="center">MC 原版一键开服器</h1>
 
-> 当前版本：**v1.3.2**（仅支持 Windows 10 / 11，64 位）
+<p align="center">
+  面向 Windows 的 Minecraft Java 版原版一键开服、内置离线客户端与 Radmin VPN 联机工具
+</p>
+
+<p align="center">
+  <a href="https://github.com/wuhuangom/mc-quick-server/releases/latest"><img src="https://img.shields.io/github/v/release/wuhuangom/mc-quick-server?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=10b981" alt="最新版本" /></a>
+  <a href="https://github.com/wuhuangom/mc-quick-server/releases"><img src="https://img.shields.io/github/downloads/wuhuangom/mc-quick-server/total?label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&color=2563eb" alt="累计下载" /></a>
+  <a href="https://github.com/wuhuangom/mc-quick-server/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/wuhuangom/mc-quick-server/release.yml?branch=main&label=%E8%87%AA%E5%8A%A8%E6%9E%84%E5%BB%BA" alt="自动构建" /></a>
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%7C%2011%2064--bit-0ea5e9" alt="Windows 10/11 64-bit" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/wuhuangom/mc-quick-server?label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/wuhuangom/mc-quick-server/releases/latest"><b>下载最新版</b></a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#快速使用3-步联机">3 步快速联机</a> ·
+  <a href="#从源码运行与打包">从源码运行</a>
+</p>
+
+---
+
+> 当前版本：**v1.4.0**（仅支持 Windows 10 / 11，64 位）
+
+## 界面预览
+
+### 服务器控制台（实时监控、TPS 测量、一键开服/安全关服与指令补全）
+![服务器控制台](docs/images/screenshot-console.png)
+
+### 规则、白名单与定时自动备份回档
+![规则与备份](docs/images/screenshot-rules.png)
+
+### 内置原版离线客户端（口令直连与进服检测）
+![启动游戏](docs/images/screenshot-client.png)
+
+## v1.4.0 更新说明
+
+- **GitHub Actions 自动测试与自动发版**：新增 CI/CD 工作流，每次推送 `main` 自动跑全套单元测试；推送 `v*` 标签自动核对版本号、打包单文件 EXE、计算 SHA-256 并发布正式 GitHub Release。
+- **修复离线角色 UUID 算法不一致**：内置客户端启动现已与 Java 版服务端对齐，使用标准 `MD5("OfflinePlayer:" + 角色名)` 生成离线 UUID，导入单人存档到离线服不再丢失背包与位置。
+- **支持编辑已有存档配置**：控制台顶部与「存档管理」卡片新增「配置」按钮，停服后可随时修改显示名称、内存/自动内存、端口及正版/离线验证开关。
+- **客户端支持取消下载 & 更新下载显示实时进度条**：内置客户端下载资源过程中可点击「取消下载」安全中止（已下完文件保留）；软件自身更新下载改用流式 SHA-256 校验并在弹窗中显示实时百分比与已下载大小。
+- **并发安全与边界加固**：服务端 `stdin` 写入统一加锁避免指令并发冲突；修复「出生点保护半径」清空保存时的崩溃；拦截 Windows 保留设备名与超长存档目录名；`open_url` 仅允许 `http/https` 链接；托盘退出先唤回主窗口避免确认弹窗被隐藏；前端剩余原生 `confirm()` 全部替换为软件内自定义弹窗。
 
 ## v1.3.2 离线服白名单修复
 
@@ -56,7 +98,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.3.2.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.4.0.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -77,9 +119,11 @@ pip install -r requirements.txt
 # 2. 直接运行源码
 python mc_webview_app.py
 
-# 3. 打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.3.2" mc_webview_app.py
+# 3. 本地打包单文件 EXE（Windows PowerShell）
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.4.0" mc_webview_app.py
 ```
+
+> 推送 `vX.Y.Z` 格式的 Git 标签后，GitHub Actions 会自动运行测试、校验版本号、打包 EXE 并发布对应 Release。
 
 ## 测试
 

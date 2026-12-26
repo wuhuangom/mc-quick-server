@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import webbrowser
 import zipfile
 from pathlib import Path
@@ -36,7 +37,22 @@ from mc_client import is_valid_username
 from mc_client import ClientManager, get_total_ram_gb, recommended_client_mem_gb
 
 APP_NAME = "MC 原版一键开服器"
-APP_VERSION = "v1.3.2"
+APP_VERSION = "v1.4.0"
+
+
+def _safe_int(val, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    if val is None or val == "" or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            out = int(val)
+        except (TypeError, ValueError):
+            out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
 
 
 class AnimatedSplash:
@@ -255,6 +271,15 @@ class ServerRuntime:
         self.backing_up: bool = False
         self.last_auto_backup_ts: float = 0.0
         self.lock = threading.Lock()
+        self.stdin_lock = threading.Lock()
+
+    def write_stdin(self, payload: str) -> None:
+        with self.stdin_lock:
+            proc = self.proc
+            if not proc or proc.poll() is not None or not proc.stdin:
+                raise RuntimeError("该服务器当前未运行")
+            proc.stdin.write(payload)
+            proc.stdin.flush()
 
     def logs_since(self, cursor):
         with self.lock:
@@ -296,6 +321,7 @@ class BridgeAPI:
         self._release = None
         self._update_lock = threading.Lock()
         self._downloading_update = False
+        self._update_progress = {"downloading": False, "pct": 0.0, "done_mb": 0.0, "total_mb": 0.0}
         self._tray = None
         self._client_limit = 0
         saved = self.user_cfg.get("data_dir", "")
@@ -449,8 +475,7 @@ class BridgeAPI:
                         applied_cnt += 1
                 if cmds_to_send:
                     try:
-                        rt.proc.stdin.write("\n".join(cmds_to_send) + "\n")
-                        rt.proc.stdin.flush()
+                        rt.write_stdin("\n".join(cmds_to_send) + "\n")
                         self._log(f"[成功] 已自动应用 {applied_cnt} 项预设游戏规则", key=key)
                     except Exception:
                         pass
@@ -694,16 +719,32 @@ class BridgeAPI:
         finally:
             self._update_lock.release()
 
+    def get_update_progress(self) -> dict:
+        return dict(self._update_progress)
+
     def download_update(self, tag):
         with self._state_lock:
             if self._exiting or not self._update_lock.acquire(False):
                 return {"ok": False, "error": "正在处理更新或退出，请稍候"}
             self._downloading_update = True
+            self._update_progress = {"downloading": True, "pct": 0.0, "done_mb": 0.0, "total_mb": 0.0}
         try:
             if not self._release or self._release["latest"] != tag or not self._release["ready"]:
                 return {"ok": False, "error": "请重新检查版本"}
             folder = Path.home() / "Downloads" / "MC-Quick-Server"
-            path = features.download_release(self._release, folder)
+            total_mb = round(float(self._release.get("size", 0)) / 1048576, 2)
+            self._update_progress["total_mb"] = total_mb
+
+            def _prog(pct: float, done: int, total: int) -> None:
+                self._update_progress = {
+                    "downloading": True,
+                    "pct": pct,
+                    "done_mb": round(done / 1048576, 2),
+                    "total_mb": round(total / 1048576, 2),
+                }
+
+            path = features.download_release(self._release, folder, progress=_prog)
+            self._update_progress = {"downloading": False, "pct": 100.0, "done_mb": total_mb, "total_mb": total_mb}
             try:
                 os.startfile(str(path.parent))
             except OSError:
@@ -713,6 +754,7 @@ class BridgeAPI:
             return {"ok": False, "error": f"下载失败，当前版本不受影响。{exc}"}
         finally:
             self._downloading_update = False
+            self._update_progress["downloading"] = False
             self._update_lock.release()
 
     def disk_info(self):
@@ -806,10 +848,11 @@ class BridgeAPI:
         proc = rt.proc
 
         def query():
+            if rt.proc is not proc:
+                raise ValueError("计数已重置，请重新测量")
             with rt.lock:
                 cursor = rt.log_total
-            proc.stdin.write("time query gametime\n")
-            proc.stdin.flush()
+            rt.write_stdin("time query gametime\n")
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline and rt.proc is proc and rt.is_running():
                 for row in rt.logs_since(cursor)[0]:
@@ -826,7 +869,7 @@ class BridgeAPI:
             if last < first or rt.proc is not proc:
                 raise ValueError("计数已重置，请重新测量")
             return {"ok": True, "tps": round((last - first) / (end - start), 2), "pid": proc.pid}
-        except (OSError, ValueError, AttributeError) as exc:
+        except (OSError, ValueError, RuntimeError, AttributeError) as exc:
             return {"ok": False, "error": str(exc)}
         finally:
             rt.tps_lock.release()
@@ -1274,9 +1317,9 @@ class BridgeAPI:
         """仅创建服务器存档配置与文件夹，不立即下载/启动"""
         ver_id = str(cfg.get("version", "")).strip()
         raw_name = str(cfg.get("name", "")).strip() or (f"vanilla_{ver_id}" if ver_id else "vanilla_custom")
-        port = max(1, min(65535, int(cfg.get("port", 25565) or 25565)))
-        auto_mem = bool(cfg.get("auto_mem")) or cfg.get("mem_gb") == 0
-        mem_gb = self.memory_advice(ver_id)["server"] if auto_mem else max(1, min(64, int(cfg.get("mem_gb", 4) or 4)))
+        port = _safe_int(cfg.get("port"), 25565, 1, 65535)
+        auto_mem = bool(cfg.get("auto_mem")) or cfg.get("mem_gb") in (0, "0", "", None)
+        mem_gb = self.memory_advice(ver_id)["server"] if auto_mem else _safe_int(cfg.get("mem_gb"), 4, 1, 64)
         offline_mode = bool(cfg.get("offline_mode", True))
         if not ver_id:
             return {"ok": False, "error": "请先选择 MC 原版版本号"}
@@ -1305,14 +1348,58 @@ class BridgeAPI:
         return {"ok": True, "key": folder}
 
     @serialized
+    def update_instance_config(self, cfg: dict) -> dict:
+        if self._exiting:
+            return {"ok": False, "error": "正在安全退出，请稍后再试"}
+        if not isinstance(cfg, dict):
+            return {"ok": False, "error": "配置格式无效"}
+        key = str(cfg.get("key", "")).strip()
+        if not key or key not in self.instance_metas:
+            return {"ok": False, "error": "存档不存在，请刷新列表"}
+        meta = self.instance_metas[key]
+        sdir = Path(meta.get("path") or (self.server_root / key))
+        rt = self._get_rt(key, sdir)
+        if rt.occupied():
+            return {"ok": False, "error": "请先安全关服并等待后台任务完成后再修改配置"}
+        port = _safe_int(cfg.get("port"), int(meta.get("port", 25565) or 25565), 1, 65535)
+        for other_k, other_rt in self.instances.items():
+            if other_k != key and other_rt.occupied():
+                other_p = int(self.instance_metas.get(other_k, {}).get("port", 25565) or 25565)
+                if other_p == port:
+                    return {"ok": False, "error": f"存档「{other_k}」正在占用端口 {port}，请换一个端口。"}
+        raw_name = str(cfg.get("name", "")).strip() or str(meta.get("name", key))
+        ver_id = str(meta.get("version", ""))
+        raw_mem = _safe_int(cfg.get("mem_gb"), 0, 0, 64)
+        auto_mem = bool(cfg.get("auto_mem")) or raw_mem == 0
+        mem_gb = self.memory_advice(ver_id)["server"] if auto_mem else max(1, raw_mem)
+        offline_mode = bool(cfg.get("offline_mode", meta.get("offline_mode", True)))
+        meta.update({
+            "name": raw_name,
+            "mem_gb": mem_gb,
+            "auto_mem": auto_mem,
+            "port": port,
+            "offline_mode": offline_mode,
+        })
+        self._save_meta(key, meta)
+        props_path = sdir / "server.properties"
+        if props_path.exists():
+            core.update_server_properties(props_path, port=port, online_mode=not offline_mode)
+        if key == self.active_key:
+            self.refresh_network(port)
+        mem_label = f"自动({mem_gb}G)" if auto_mem else f"{mem_gb}G"
+        mode_label = "支持离线" if offline_mode else "正版验证"
+        self._log(f"[设置] 已更新存档配置：{raw_name}（内存={mem_label} / 端口={port} / {mode_label}）", key=key)
+        return {"ok": True, "key": key, "meta": {k: v for k, v in meta.items() if k != "path"}}
+
+    @serialized
     def start_server(self, cfg: dict) -> dict:
         if self._exiting or self.cancel_event.is_set():
             return {"ok": False, "error": "正在安全退出或取消部署，请稍后再试"}
         ver_id = str(cfg.get("version", "")).strip()
         raw_name = str(cfg.get("name", "")).strip() or (f"vanilla_{ver_id}" if ver_id else "vanilla_custom")
-        port = max(1, min(65535, int(cfg.get("port", 25565) or 25565)))
-        auto_mem = bool(cfg.get("auto_mem")) or cfg.get("mem_gb") == 0
-        mem_gb = self.memory_advice(ver_id)["server"] if auto_mem else max(1, min(64, int(cfg.get("mem_gb", 4) or 4)))
+        port = _safe_int(cfg.get("port"), 25565, 1, 65535)
+        auto_mem = bool(cfg.get("auto_mem")) or cfg.get("mem_gb") in (0, "0", "", None)
+        mem_gb = self.memory_advice(ver_id)["server"] if auto_mem else _safe_int(cfg.get("mem_gb"), 4, 1, 64)
         offline_mode = bool(cfg.get("offline_mode", True))
         agree_eula = bool(cfg.get("eula", True))
 
@@ -1596,8 +1683,7 @@ class BridgeAPI:
         if not rt or not rt.is_running() or not rt.proc or not rt.proc.stdin:
             return {"ok": False, "error": "该服务器当前未运行"}
         try:
-            rt.proc.stdin.write("stop\n")
-            rt.proc.stdin.flush()
+            rt.write_stdin("stop\n")
             self._log("[关服] 正在发送安全关服指令 stop ...", key=target)
             return {"ok": True}
         except Exception as e:
@@ -1608,8 +1694,7 @@ class BridgeAPI:
         for _k, rt in list(self.instances.items()):
             if rt.is_running() and rt.proc and rt.proc.stdin:
                 try:
-                    rt.proc.stdin.write("stop\n")
-                    rt.proc.stdin.flush()
+                    rt.write_stdin("stop\n")
                     cnt += 1
                 except Exception:
                     pass
@@ -1649,8 +1734,7 @@ class BridgeAPI:
             self._log("[提示] 当前服务器未运行，无法发送指令。")
             return {"ok": False, "error": "当前服务器未运行"}
         try:
-            rt.proc.stdin.write(cmd + "\n")
-            rt.proc.stdin.flush()
+            rt.write_stdin(cmd + "\n")
             self._log(f"> {cmd}", key=self.active_key)
             return {"ok": True}
         except Exception as e:
@@ -1737,8 +1821,7 @@ class BridgeAPI:
                     command = "whitelist reload"
                 else:
                     command = "whitelist " + action + ((" " + name) if player else "")
-                rt.proc.stdin.write(command + "\n")
-                rt.proc.stdin.flush()
+                rt.write_stdin(command + "\n")
                 self._log("> " + command, key=key)
             deadline = time.monotonic() + 2.5
             while True:
@@ -1761,7 +1844,7 @@ class BridgeAPI:
                 if time.monotonic() >= deadline or not rt.is_running():
                     return {"ok": False, "error": "未确认修改，请查看控制台回复并刷新名单"}
                 time.sleep(.1)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             return {"ok": False, "error": f"白名单操作失败：{exc}"}
 
     def get_instance_settings(self, key: str = "") -> dict:
@@ -1826,8 +1909,7 @@ class BridgeAPI:
                     "message": f"已保存「{label}」，当前版本（{ver or '未知'}）会在重启后按 server.properties 生效",
                 }
             try:
-                rt.proc.stdin.write(cmd + "\n")
-                rt.proc.stdin.flush()
+                rt.write_stdin(cmd + "\n")
                 self._log(f"[规则] 已实时切换「{label}」→ {'开启' if val else '关闭'}（{cmd}）", key=target)
                 return {"ok": True, "live": True, "cmd": cmd}
             except Exception as e:
@@ -1850,8 +1932,7 @@ class BridgeAPI:
             return {"ok": False, "error": "不支持的快捷指令"}
         cmd, msg = cmd_map[action]
         try:
-            rt.proc.stdin.write(cmd + "\n")
-            rt.proc.stdin.flush()
+            rt.write_stdin(cmd + "\n")
             self._log(f"[快捷] {msg}（{cmd}）", key=target)
             return {"ok": True, "message": msg}
         except Exception as e:
@@ -1875,12 +1956,12 @@ class BridgeAPI:
             "difficulty": diff,
             "gamemode": gm,
             "pvp": bool(props.get("pvp", True)),
-            "max_players": max(1, min(100, int(props.get("max_players", 20) or 20))),
-            "view_distance": max(4, min(32, int(props.get("view_distance", 10) or 10))),
-            "simulation_distance": max(4, min(32, int(props.get("simulation_distance", 10) or 10))),
+            "max_players": _safe_int(props.get("max_players"), 20, 1, 100),
+            "view_distance": _safe_int(props.get("view_distance"), 10, 4, 32),
+            "simulation_distance": _safe_int(props.get("simulation_distance"), 10, 4, 32),
             "allow_flight": bool(props.get("allow_flight", False)),
-            "spawn_protection": max(0, min(64, int(props.get("spawn_protection", 16) if props.get("spawn_protection", 16) != "" else 16))),
-            "pause_when_empty": max(0, min(3600, int(props.get("pause_when_empty", 0) or 0))),
+            "spawn_protection": _safe_int(props.get("spawn_protection"), 16, 0, 64),
+            "pause_when_empty": _safe_int(props.get("pause_when_empty"), 0, 0, 3600),
             "motd": str(props.get("motd", "A Minecraft Server")).strip() or "A Minecraft Server",
         }
         meta["props"] = clean_props
@@ -1903,8 +1984,7 @@ class BridgeAPI:
             if pvp_cmd:
                 cmds.append(pvp_cmd)
             try:
-                rt.proc.stdin.write("\n".join(cmds) + "\n")
-                rt.proc.stdin.flush()
+                rt.write_stdin("\n".join(cmds) + "\n")
                 live_applied = True
             except Exception:
                 pass
@@ -2083,8 +2163,7 @@ class BridgeAPI:
                 with rt.lock:
                     log_idx = rt.log_total
                 paused_save = True
-                rt.proc.stdin.write("save-off\nsave-all flush\n")
-                rt.proc.stdin.flush()
+                rt.write_stdin("save-off\nsave-all flush\n")
                 deadline = time.monotonic() + 30
                 while not any("Saved the game" in x["t"] for x in rt.logs_since(log_idx)[0]):
                     if time.monotonic() >= deadline or not rt.is_running():
@@ -2121,8 +2200,7 @@ class BridgeAPI:
         finally:
             if paused_save and rt and rt.is_running() and rt.proc and rt.proc.stdin:
                 try:
-                    rt.proc.stdin.write("save-on\n")
-                    rt.proc.stdin.flush()
+                    rt.write_stdin("save-on\n")
                 except Exception as exc:
                     self._log(f"[错误] 请手动执行 save-on 恢复自动保存：{exc}", key=target)
             rt.backing_up = False
@@ -2144,8 +2222,8 @@ class BridgeAPI:
         meta = self.instance_metas.get(target)
         if not meta:
             return {"ok": False, "error": "请先选中一个存档"}
-        mins = max(0, min(1440, int(auto_mins or 0)))
-        keep = max(1, min(50, int(keep_count or 5)))
+        mins = _safe_int(auto_mins, 0, 0, 1440)
+        keep = _safe_int(keep_count, 5, 1, 50)
         meta["auto_backup_mins"] = mins
         meta["backup_keep_count"] = keep
         self._save_meta(target, meta)
@@ -2441,7 +2519,11 @@ class BridgeAPI:
             return {"ok": False, "error": str(e)}
 
     def open_url(self, url: str) -> dict:
-        webbrowser.open(url)
+        target = str(url or "").strip()
+        parsed = urllib.parse.urlparse(target)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": "仅支持打开 http 或 https 网页链接"}
+        webbrowser.open(target)
         return {"ok": True}
 
     # ---------------- 内置原版离线客户端 API ----------------
@@ -2486,6 +2568,9 @@ class BridgeAPI:
 
     def stop_client(self) -> dict:
         return self.client.stop_client()
+
+    def cancel_client_download(self) -> dict:
+        return self.client.cancel_download()
 
     @serialized
     def delete_client_version(self, folder_name: str) -> dict:
@@ -2659,10 +2744,22 @@ class BridgeAPI:
                     except Exception:
                         self._window.show()
 
+                def exit_from_tray(icon, item):
+                    def _do_exit():
+                        try:
+                            if self._window:
+                                self._window.show()
+                                self._window.restore()
+                            icon.visible = False
+                        except Exception:
+                            pass
+                        self.win_close()
+                    threading.Thread(target=_do_exit, daemon=True).start()
+
                 tray = pystray.Icon("MCQuickServer", Image.open(resource_path("ui/app.ico")),
                                     f"{APP_NAME} {APP_VERSION}",
                                     pystray.Menu(pystray.MenuItem("打开控制台", restore, default=True),
-                                                 pystray.MenuItem("安全关服并退出", lambda icon, item: threading.Thread(target=self.win_close, daemon=True).start())))
+                                                 pystray.MenuItem("安全关服并退出", exit_from_tray)))
                 self._tray = tray
                 threading.Thread(target=tray.run, args=(ready,), daemon=True).start()
             else:

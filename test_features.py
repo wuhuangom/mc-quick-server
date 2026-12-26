@@ -38,9 +38,9 @@ class DesktopFeatures(unittest.TestCase):
             response = get.return_value
             response.json.return_value = {"tag_name": "v1.2"}
             self.assertFalse(self.api.check_update()["newer"])
-            response.json.return_value = {"tag_name": "v1.4.0", "prerelease": True}
+            response.json.return_value = {"tag_name": "v99.0.0", "prerelease": True}
             self.assertFalse(self.api.check_update()["ok"])
-            response.json.return_value = {"tag_name": "v1.4.0"}
+            response.json.return_value = {"tag_name": "v99.0.0"}
             self.assertFalse(self.api.check_update()["ready"])
             response.status_code = 429
             self.assertFalse(self.api.check_update()["ok"])
@@ -49,10 +49,10 @@ class DesktopFeatures(unittest.TestCase):
 
     def test_verified_download_and_corruption(self):
         data = b"demo"
-        asset = {"name": "MC-Quick-Server-v1.4.0.exe", "size": len(data),
+        asset = {"name": "MC-Quick-Server-v99.0.0.exe", "size": len(data),
                  "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
         with patch.object(f.requests, "get") as get:
-            get.return_value.json.return_value = {"tag_name": "v1.4.0", "assets": [asset]}
+            get.return_value.json.return_value = {"tag_name": "v99.0.0", "assets": [asset]}
             info = self.api.check_update()
             self.assertTrue(info["ready"])
             response = get.return_value.__enter__.return_value
