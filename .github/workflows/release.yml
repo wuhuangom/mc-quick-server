@@ -33,7 +33,7 @@ jobs:
       - name: Syntax check and unit tests
         shell: pwsh
         run: |
-          python -m py_compile mc_quick_server.py mc_client.py mc_features.py mc_status.py mc_webview_app.py test_mc_connect.py test_features.py test_stability.py test_regressions.py
+          python -m py_compile mc_quick_server.py mc_client.py mc_features.py mc_status.py mc_manifest.py mc_storage.py mc_webview_app.py test_release142.py test_mc_connect.py test_features.py test_stability.py test_regressions.py
           python -m unittest discover -v
 
       - name: Determine release tag and verify version

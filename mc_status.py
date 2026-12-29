@@ -88,3 +88,23 @@ def mc_status_ping(host: str, port: int, timeout: float = 4.0) -> dict:
             raise ValueError("状态响应格式无效")
         info["_latency_ms"] = latency_ms
         return info
+
+def parse_address(value):
+    """Canonical host and port for the UI, status query and both launch protocols."""
+    import ipaddress
+    import re
+    text = str(value or "").strip()
+    match = re.fullmatch(r"(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]{1,253})(?::([0-9]{1,5}))?", text)
+    if not match:
+        raise ValueError("请输入有效的域名、IPv4 或 [IPv6] 地址，可附带端口")
+    host, port = match[1].lower(), int(match[2] or "25565")
+    if not 1 <= port <= 65535:
+        raise ValueError("端口需在 1～65535 之间")
+    if host.startswith("["):
+        host = str(ipaddress.IPv6Address(host[1:-1]))
+    elif re.fullmatch(r"[0-9.]+", host):
+        host = str(ipaddress.IPv4Address(host))
+    elif not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                 for label in host.rstrip(".").split(".")) or host.endswith(".."):
+        raise ValueError("域名格式无效")
+    return host, port

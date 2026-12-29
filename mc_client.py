@@ -20,6 +20,7 @@ from pathlib import Path
 import minecraft_launcher_lib as mll
 
 import mc_quick_server as core
+from mc_status import parse_address
 
 
 def get_total_ram_gb() -> float:
@@ -107,6 +108,10 @@ class ClientManager:
         self._cur_progress: int = 0
         self._last_error: str = ""
         self.cancel_event = threading.Event()
+        self._installed_lock = threading.Lock()
+        self._versions_cache = {}
+        self._next_scan = 0
+        self._cached_root = None
 
     @property
     def mc_dir(self) -> Path:
@@ -170,29 +175,45 @@ class ClientManager:
         return [v["id"] for v in self.list_installed_details()
                 if not v["mismatch"] and not v["incomplete"]]
 
+    def invalidate_installed(self):
+        with self._installed_lock:
+            self._next_scan = 0
+            self._versions_cache.clear()
+
     def list_installed_details(self) -> list[dict]:
-        """扫描本地 .minecraft/versions 下所有版本，标出文件夹名与真实游戏版本"""
-        out: list[dict] = []
-        versions_dir = self.mc_dir / "versions"
-        if not versions_dir.is_dir():
-            return out
-        try:
-            for item in sorted(versions_dir.iterdir(), key=lambda p: p.name.lower()):
-                if not item.is_dir():
-                    continue
-                jfile = item / f"{item.name}.json"
-                if not jfile.is_file():
-                    continue
-                actual = self._read_actual_game_version(item.name) or item.name
-                out.append({
-                    "id": item.name,
-                    "actual": actual,
-                    "mismatch": bool(actual != item.name),
-                    "incomplete": not self._has_client(item.name),
-                })
-        except Exception:
-            pass
-        return out
+        root = self.mc_dir / "versions"
+        with self._installed_lock:
+            if self._cached_root != root or time.monotonic() >= self._next_scan:
+                cache = {}
+                for folder in sorted(root.iterdir()) if root.is_dir() else []:
+                    name = folder.name
+                    path = folder / (name + ".json")
+                    jar = folder / (name + ".jar")
+                    try:
+                        st = path.stat()
+                        size = jar.stat().st_size if jar.is_file() else 0
+                        stamp = (st.st_mtime_ns, st.st_size, size)
+                        old = self._versions_cache.get(folder)
+                        if old and old[0] == stamp:
+                            cache[folder] = old
+                            continue
+                        data = json.loads(path.read_text(encoding="utf8"))
+                        actual = next((p["version"] for p in data.get("patches", [])
+                                       if isinstance(p, dict) and p.get("id") == "game" and p.get("version")),
+                                      data.get("id") or name)
+                        client = data.get("downloads", {}).get("client", {})
+                        valid = (data.get("id") == name and isinstance(data.get("libraries"), list)
+                                 and client.get("sha1") and client.get("url") and size > 0
+                                 and size == client.get("size", size))
+                    except OSError:
+                        continue
+                    except (TypeError, ValueError, AttributeError):
+                        actual, valid = name, False
+                    cache[folder] = stamp, dict(id=name, actual=actual, mismatch=name != actual, incomplete=not valid)
+                self._versions_cache = cache
+                self._cached_root = root
+                self._next_scan = time.monotonic() + 3
+            return [dict(row) for _, row in self._versions_cache.values()]
 
     def delete_installed_version(self, folder_name: str) -> dict:
         """安全删除本地某个已安装的客户端版本目录"""
@@ -208,6 +229,7 @@ class ClientManager:
             return {"ok": False, "error": "未找到该版本目录"}
         try:
             shutil.rmtree(target)
+            self.invalidate_installed()
             self._log(f"[提示] 已删除本地客户端版本：{name}", "info")
             return {"ok": True, "deleted": name}
         except Exception as e:
@@ -269,17 +291,26 @@ class ClientManager:
         except Exception:
             mem_gb = 4
 
+        if auto_join_addr:
+            try:
+                parse_address(auto_join_addr)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         self.cancel_event.clear()
         self.busy = True
         self._last_error = ""
         self.status = "downloading"
         self.progress_pct = 2.0
         self.progress_text = f"正在准备 {version} 客户端…"
-        threading.Thread(
-            target=self._worker,
-            args=(version, username, mem_gb, (auto_join_addr or "").strip(), (custom_java or "").strip()),
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(target=self._worker, daemon=True,
+                             args=(version, username, mem_gb, (auto_join_addr or "").strip(), (custom_java or "").strip())).start()
+        except Exception as exc:
+            self.busy = False
+            self.status = "error"
+            self.progress_pct = 0
+            self._last_error = self.progress_text = f"无法启动客户端任务：{exc}"
+            return {"ok": False, "error": self._last_error}
         return {"ok": True}
 
     def _guess_java_major(self, version: str) -> int:
@@ -675,6 +706,7 @@ class ClientManager:
             else:
                 raise RuntimeError(f"未在版本清单中找到 {version}，请检查网络或切换下载源后重试")
         finally:
+            self.invalidate_installed()
             _mll_helper.download_file = orig_helper_dl
             _mll_install.download_file = orig_dl
             _mll_install.install_libraries = orig_install_libs
@@ -757,7 +789,7 @@ class ClientManager:
                 "executablePath": java_exe,
                 "gameDirectory": mc_dir_str,
                 "launcherName": "MCQuickServer",
-                "launcherVersion": "1.4.1",
+                "launcherVersion": "1.4.2",
                 "jvmArguments": [f"-Xmx{mem_gb}G", f"-Xms{min(1, mem_gb)}G"],
             }
 
@@ -771,21 +803,8 @@ class ClientManager:
             has_quick_play = ("quickPlayMultiplayer" in ver_json_text) if ver_json_text else _is_mc_1_20_plus(version)
 
             if auto_join_addr:
-                import urllib.parse as _up
-                raw_addr = auto_join_addr.strip()
-                host, port = raw_addr, "25565"
-                try:
-                    parsed = _up.urlsplit(f"//{raw_addr}")
-                    if parsed.hostname:
-                        host = parsed.hostname
-                    if parsed.port:
-                        port = str(parsed.port)
-                except ValueError:
-                    if ":" in raw_addr and raw_addr.count(":") == 1:
-                        h_p = raw_addr.rsplit(":", 1)
-                        host, port = h_p[0].strip(), h_p[1].strip() or "25565"
-                if not port.isdigit() or not 1 <= int(port) <= 65535:
-                    port = "25565"
+                host, port_num = parse_address(auto_join_addr)
+                port = str(port_num)
                 display_host = f"[{host}]" if ":" in host else host
                 if has_quick_play:
                     options["quickPlayMultiplayer"] = f"{display_host}:{port}"
@@ -876,6 +895,7 @@ class ClientManager:
                 self.progress_text = f"启动失败：{e}"
                 self._log(f"[错误] 启动游戏失败：{e}", "err")
         finally:
+            self.invalidate_installed()
             self.busy = False
             self.cancel_event.clear()
 

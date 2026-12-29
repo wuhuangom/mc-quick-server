@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import gzip
 import json
+import mc_storage as storage
 import inspect
 import tempfile
 import uuid
@@ -32,12 +33,13 @@ except Exception:
 
 import mc_quick_server as core
 import mc_features as features
-from mc_status import mc_status_ping
+import mc_manifest
+from mc_status import mc_status_ping, parse_address
 from mc_client import is_valid_username
 from mc_client import ClientManager, get_total_ram_gb, recommended_client_mem_gb
 
 APP_NAME = "MC 原版一键开服器"
-APP_VERSION = "v1.4.1"
+APP_VERSION = "v1.4.2"
 
 
 def _safe_int(val, default: int, lo: int | None = None, hi: int | None = None) -> int:
@@ -257,6 +259,10 @@ class ServerRuntime:
         self.monitor = features.Monitor()
         self.whitelist_notice = False
         self.tps_lock = threading.Lock()
+        self.deploy_cancel = threading.Event()
+        self.stopping = False
+        self.backup_status = ""
+        self.backup_revision = 0
         self.deploy_jar = ""
         self.deploy_java = ""
         self.log_total = 0
@@ -306,7 +312,10 @@ def serialized(method):
     @wraps(method)
     def call(self, *args, **kwargs):
         with self._state_lock:
-            return method(self, *args, **kwargs)
+            try:
+                return method(self, *args, **kwargs)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
     # pywebview uses getfullargspec to expose positional arguments to JS.
     call.__signature__ = inspect.signature(method)
     return call
@@ -323,6 +332,7 @@ class BridgeAPI:
         self._downloading_update = False
         self._update_cancel = threading.Event()
         self._update_progress = {"downloading": False, "pct": 0.0, "done_mb": 0.0, "total_mb": 0.0}
+        self._port_suggestion = (0, 25565)
         self._pending_net_port: int | None = None
         self._net_lock = threading.Lock()
         self._tray = None
@@ -352,8 +362,9 @@ class BridgeAPI:
             self.data_dir, self.server_root = core.normalize_data_and_server_root(Path(saved.strip()))
 
         self.runtime_root = self.data_dir / "runtime"
-        self.manifest_versions: list[dict] = []
-        self.version_map: dict[str, dict] = {}
+        self.manifest_versions = mc_manifest.cached(self.user_cfg.get("download_source"))
+        self.version_map = {v["id"]: v for v in self.manifest_versions}
+        self.manifest_revision = 0
         self.loading_versions: bool = False
         self.instances: dict[str, ServerRuntime] = {}
         self.instance_metas: dict[str, dict] = {}
@@ -682,9 +693,14 @@ class BridgeAPI:
             elif not found:
                 self.active_key = ""
 
+    def _cached_port(self):
+        if time.monotonic() >= self._port_suggestion[0]:
+            self._port_suggestion = (time.monotonic() + 4, self._suggest_free_port())
+        return self._port_suggestion[1]
+
     def _suggest_free_port(self) -> int:
         import socket as _sock
-        used = {int(m.get("port", 25565)) for m in self.instance_metas.values()}
+        used = {storage.number(m.get("port"), 25565, 1, 65535) for m in list(self.instance_metas.values())}
         p = 25565
         while p < 26000:
             if p not in used:
@@ -811,7 +827,7 @@ class BridgeAPI:
         if not self._can_switch_root() or self._exiting:
             return {"ok": False, "error": "请在服务器、客户端和下载任务结束后再清理"}
         roots = [(self.runtime_root, r"jre_\d+_win_x64\.zip\.part\.\d+")]
-        roots.extend((Path(m["path"]), r"server\.jar\.part\.\d+") for m in self.instance_metas.values())
+        roots.extend((Path(m["path"]), r"server\.jar\.part(?:\.\d+)?") for m in self.instance_metas.values())
         count = size = failed = 0
         def remove(path, root):
             nonlocal count, size, failed
@@ -825,9 +841,11 @@ class BridgeAPI:
             except OSError:
                 failed += 1
         for root, pattern in roots:
-            for path in root.glob("*.part.*"):
+            for path in root.glob("*.part*"):
                 if re.fullmatch(pattern, path.name):
                     remove(path, root)
+        for path in self.runtime_root.glob(".mc-jre-*/java.zip.part"):
+            remove(path, self.runtime_root)
         for sub in ("versions", "libraries", "assets"):
             root = self.data_dir / ".minecraft" / sub
             for path in root.rglob("*.part.*"):
@@ -873,7 +891,11 @@ class BridgeAPI:
             meta = self.instance_metas[key]
             pid = rt.proc.pid if rt.is_running() else None
             count = len(rt.online_players)
-        result = rt.monitor.sample(pid, rt.server_dir / "world")
+        try:
+            world = storage.world_path(rt.server_dir)
+        except (ValueError, OSError):
+            world = rt.server_dir / ".invalid-level-name"
+        result = rt.monitor.sample(pid, world)
         props = core.read_server_properties(rt.server_dir / "server.properties")
         result.update(key=key, pid=pid, players=count, maximum=props["max_players"],
                       heap=meta.get("mem_gb", 4), ready=bool(pid and "done" in rt.alerted))
@@ -914,6 +936,13 @@ class BridgeAPI:
         finally:
             rt.tps_lock.release()
 
+    def validate_address(self, address):
+        try:
+            host, port = parse_address(address)
+            return {"ok": True, "address": f"[{host}]:{port}" if ":" in host else f"{host}:{port}"}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
     def diagnose_join(self, address, version, username):
         items = []
 
@@ -924,13 +953,7 @@ class BridgeAPI:
         if not is_valid_username(user):
             add("warn", "角色名", "请填写 3～16 位英文、数字或下划线")
         try:
-            raw_addr = str(address or "").strip()
-            parsed = urllib.parse.urlsplit(f"//{raw_addr}")
-            host = (parsed.hostname or "").strip()
-            port = int(parsed.port or 25565)
-            is_ipv6 = ":" in host
-            if not host or (not is_ipv6 and not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host)) or not 1 <= port <= 65535:
-                raise ValueError()
+            host, port = parse_address(address)
         except ValueError:
             add("err", "联机地址", "请填写主机地址和正确端口，例如 127.0.0.1:25565")
             return {"items": items}
@@ -973,19 +996,24 @@ class BridgeAPI:
                 "本机在线列表未发现重名" if local and rt else "可见玩家中未发现重名，远端可能隐藏或只返回部分名单")
         return {"items": items}
 
+    @serialized
     def set_download_source(self, mode: str) -> dict:
         m = mode if mode in ("auto", "mirror", "official") else "auto"
         self.user_cfg["download_source"] = m
+        self.manifest_versions = mc_manifest.cached(m)
+        self.version_map = {v["id"]: v for v in self.manifest_versions}
+        self.manifest_revision += 1
         try:
             core.save_user_config(self.user_cfg)
         except Exception:
             pass
         label = {
-            "auto": "自动推荐（双源并发测延迟 + 32线程加速）",
+            "auto": "自动推荐（双源并发 + 自适应下载）",
             "mirror": "仅国内镜像（BMCLAPI）",
             "official": "仅官方源（Mojang）",
         }[m]
         self._log(f"[设置] 已切换下载源为：{label}")
+        self.refresh_versions()
         return {"ok": True, "mode": m}
 
     def save_room_memo(self, room_name: str, room_pwd: str) -> dict:
@@ -1169,7 +1197,7 @@ class BridgeAPI:
     def get_state(self, since_log_idx: int = 0) -> dict:
         metas_out = []
         running_keys = []
-        for k, meta in self.instance_metas.items():
+        for k, meta in list(self.instance_metas.items()):
             rt = self.instances.get(k)
             is_run = bool(rt and rt.is_running())
             if is_run:
@@ -1178,11 +1206,13 @@ class BridgeAPI:
                 "key": k,
                 "name": meta.get("name", k),
                 "version": meta.get("version", ""),
-                "mem_gb": int(meta.get("mem_gb", 4)),
+                "mem_gb": storage.number(meta.get("mem_gb"), 4, 1, 64),
                 "auto_mem": bool(meta.get("auto_mem")),
-                "port": int(meta.get("port", 25565)),
+                "port": storage.number(meta.get("port"), 25565, 1, 65535),
                 "offline_mode": bool(meta.get("offline_mode", True)),
                 "running": is_run,
+                "custom_core": bool(meta.get("custom_core")),
+                "deploying": bool(rt and rt.busy),
                 "busy": bool(rt and (rt.busy or rt.restoring or rt.backing_up)),
                 "player_count": len(rt.online_players) if rt else 0,
             })
@@ -1207,7 +1237,7 @@ class BridgeAPI:
             active_busy = False
 
         active_meta = self.instance_metas.get(self.active_key, {})
-        cur_port = int(active_meta.get("port", 25565))
+        cur_port = storage.number(active_meta.get("port"), 25565, 1, 65535)
 
         return {
             "active_key": self.active_key,
@@ -1215,9 +1245,13 @@ class BridgeAPI:
             "whitelist_ready": bool(active_running and active_rt and "done" in active_rt.alerted),
             "whitelist_notice": bool(active_running and active_rt and active_rt.whitelist_notice),
             "active_busy": active_busy,
+            "backup_revision": active_rt.backup_revision if active_rt else 0,
+            "backup_status": active_rt.backup_status if active_rt else "",
+            "deploying": bool(active_rt and active_rt.busy),
+            "stopping": bool(active_rt and active_rt.stopping),
             "running_keys": running_keys,
             "instances": metas_out,
-            "suggest_port": self._suggest_free_port(),
+            "suggest_port": self._cached_port(),
             "online_players": online,
             "logs": logs_slice,
             "log_total": total_logs,
@@ -1225,6 +1259,7 @@ class BridgeAPI:
             "progress_text": ptext,
             "loading_versions": self.loading_versions,
             "versions_count": len(self.manifest_versions),
+            "manifest_revision": self.manifest_revision,
             "radmin_ip": self.radmin_ip,
             "cached_radmin_ip": self.cached_radmin_ip,
             "lan_ip": self.lan_ip,
@@ -1243,6 +1278,7 @@ class BridgeAPI:
             if include_snapshots or v.get("type") == "release"
         ]
 
+    @serialized
     def refresh_versions(self) -> dict:
         if self.loading_versions:
             return {"ok": True, "loading": True}
@@ -1263,28 +1299,26 @@ class BridgeAPI:
 
         def worker():
             try:
-                for url, name in sources:
-                    try:
-                        data = core.http_get_json(url, timeout=12)
-                        vs = data.get("versions", []) if isinstance(data, dict) else []
-                        if vs:
-                            self.manifest_versions = vs
-                            self.version_map = {v["id"]: v for v in vs}
-                            self._log(f"[成功] 版本列表加载成功（{name}，共 {len(vs)} 个版本）")
-                            return
-                    except Exception as e:
-                        et = str(e)
-                        if any(k in et for k in ("Unterminated string", "Expecting", "JSON")):
-                            self._log(f"[提示] {name}响应不完整，正在自动切换备用源...")
-                        elif "timed out" in et.lower():
-                            self._log(f"[提示] {name}连接超时，正在自动切换备用源...")
-                        else:
-                            self._log(f"[提示] {name}拉取失败，正在自动切换备用源...")
-                self._log("[错误] 无法拉取版本列表，仍可使用已有存档或手动选择本地 server.jar。")
+                versions, name = mc_manifest.fetch(mode, sources)
+                with self._state_lock:
+                    if mode == self.user_cfg.get("download_source", "auto"):
+                        self.version_map = {v["id"]: v for v in versions}
+                        self.manifest_versions = versions
+                        self.manifest_revision += 1
+                        self._log(f"[成功] 版本列表加载成功（{name}，共 {len(versions)} 个版本）")
+            except Exception as exc:
+                self._log(f"[提醒] {exc}")
             finally:
-                self.loading_versions = False
+                with self._state_lock:
+                    self.loading_versions = False
+                    if mode != self.user_cfg.get("download_source", "auto") and not self._exiting:
+                        self.refresh_versions()
 
-        threading.Thread(target=worker, daemon=True).start()
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception as exc:
+            self.loading_versions = False
+            return {"ok": False, "error": str(exc)}
         return {"ok": True}
 
     @serialized
@@ -1399,12 +1433,20 @@ class BridgeAPI:
         core.write_instance_meta(sdir, meta)
         meta["path"] = sdir
         self.instance_metas[folder] = meta
+        self._port_suggestion = (0, 25565)
         self._get_rt(folder, sdir)
         if self.custom_jar and not self.custom_target:
             self.custom_target = folder
         self.active_key = folder
         self._log(f"[成功] 已创建存档「{raw_name}」（{ver_id} | 端口 {port}），需要时点【一键启动服务器】即可。", key=folder)
         return {"ok": True, "key": folder}
+
+    @staticmethod
+    def _retire_core(sdir):
+        archive = sdir / "backups" / "cores" / (uuid.uuid4().hex + ".jar")
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        (sdir / "server.jar").rename(archive)
+        return archive
 
     @serialized
     def update_instance_config(self, cfg: dict) -> dict:
@@ -1415,7 +1457,7 @@ class BridgeAPI:
         key = str(cfg.get("key", "")).strip()
         if not key or key not in self.instance_metas:
             return {"ok": False, "error": "存档不存在，请刷新列表"}
-        meta = self.instance_metas[key]
+        meta = dict(self.instance_metas[key])
         sdir = Path(meta.get("path") or (self.server_root / key))
         rt = self._get_rt(key, sdir)
         if rt.occupied():
@@ -1427,7 +1469,11 @@ class BridgeAPI:
                 if other_p == port:
                     return {"ok": False, "error": f"存档「{other_k}」正在占用端口 {port}，请换一个端口。"}
         raw_name = str(cfg.get("name", "")).strip() or str(meta.get("name", key))
-        ver_id = str(meta.get("version", ""))
+        ver_id = str(meta.get("version") or cfg.get("version") or "").strip()
+        if not meta.get("version") and ver_id:
+            if not re.fullmatch(r"[a-zA-Z0-9._+-]{1,64}", ver_id):
+                return {"ok": False, "error": "版本号格式无效"}
+            meta["version"] = ver_id
         raw_mem = _safe_int(cfg.get("mem_gb"), 0, 0, 64)
         auto_mem = bool(cfg.get("auto_mem")) or raw_mem == 0
         mem_gb = self.memory_advice(ver_id)["server"] if auto_mem else max(1, raw_mem)
@@ -1439,10 +1485,22 @@ class BridgeAPI:
             "port": port,
             "offline_mode": offline_mode,
         })
-        self._save_meta(key, meta)
-        props_path = sdir / "server.properties"
-        if props_path.exists():
-            core.update_server_properties(props_path, port=port, online_mode=not offline_mode)
+        retired = None
+        if cfg.get("use_official") and meta.get("custom_core"):
+            if not ver_id:
+                return {"ok": False, "error": "请先填写官方版本号"}
+            if (sdir / "server.jar").exists():
+                retired = self._retire_core(sdir)
+            meta["custom_core"] = False
+            meta.pop("verified_server", None)
+        try:
+            self._save_settings(key, meta, None, existing_only=True)
+        except Exception:
+            if retired:
+                retired.rename(sdir / "server.jar")
+            raise
+        if cfg.get("use_official") and self.custom_target == key:
+            self.custom_target = self.custom_jar = ""
         if key == self.active_key:
             self.refresh_network(port)
         mem_label = f"自动({mem_gb}G)" if auto_mem else f"{mem_gb}G"
@@ -1464,8 +1522,8 @@ class BridgeAPI:
 
         if not agree_eula:
             return {"ok": False, "error": "必须同意 Minecraft EULA 协议才能启动服务器。"}
-        if not ver_id and not (self.custom_jar and (not cfg.get("key") or cfg.get("key") == self.custom_target)):
-            return {"ok": False, "error": "请先选择 MC 版本，或手动指定本地 server.jar。"}
+        if not ver_id and not (self.custom_jar and (not cfg.get("key") or cfg.get("key") == self.custom_target)) and not self.instance_metas.get(cfg.get("key"), {}).get("custom_core"):
+            return {"ok": False, "error": "请在存档配置中填写 MC 版本，或手动指定本地 server.jar。"}
 
         folder = core.sanitize_instance_name(raw_name)
         sdir = self.server_root / folder
@@ -1500,6 +1558,13 @@ class BridgeAPI:
             return {"ok": False, "error": f"存档「{raw_name}」正在运行或部署中。"}
 
         existing_meta = self.instance_metas.get(folder, {})
+        storage.world_path(sdir)
+        selected = self.custom_jar if (folder == self.custom_target or not self.custom_target) else ""
+        if selected and (sdir / "server.jar").exists() and Path(selected).resolve() != (sdir / "server.jar").resolve():
+            if not cfg.get("confirm_core"):
+                return {"ok": False, "confirm_core": True, "error": "将备份原核心并换用 " + selected}
+        if existing_meta.get("custom_core") and not selected and not (sdir / "server.jar").is_file():
+            return {"ok": False, "error": "本地核心缺失，请重新选择核心或切换为官方核心"}
         meta = dict(existing_meta)
         meta.update({
             "name": raw_name,
@@ -1513,12 +1578,15 @@ class BridgeAPI:
         core.write_instance_meta(sdir, {k: v for k, v in meta.items() if k != "path"})
         meta["path"] = sdir
         self.instance_metas[folder] = meta
+        self._port_suggestion = (0, 25565)
         self.active_key = folder
         # Never silently overwrite a different existing server with a previously selected JAR.
-        rt.deploy_jar = self.custom_jar if not existing_key or folder == self.custom_target else ""
+        rt.deploy_jar = selected or (str(sdir / "server.jar") if meta.get("custom_core") else "")
+        rt.deploy_cancel.clear()
+        rt.stopping = False
         if self.custom_jar and not rt.deploy_jar:
             self._log("[提示] 手动核心属于其他存档，本次不使用。", key=folder)
-        if rt.deploy_jar:
+        if selected:
             self.custom_target = folder
         rt.deploy_java = self.custom_java
         rt.whitelist_notice = False
@@ -1549,21 +1617,34 @@ class BridgeAPI:
             jar_path = sdir / "server.jar"
             required_java = core.guess_required_java_major(ver_id) if ver_id else 21
 
-            if self.cancel_event.is_set():
+            if self.cancel_event.is_set() or rt.deploy_cancel.is_set():
                 raise RuntimeError("已取消部署")
             if rt.deploy_jar:
                 src = Path(rt.deploy_jar)
                 if not src.exists():
                     raise RuntimeError("手动选择的 server.jar 不存在")
-                if src.resolve() != jar_path.resolve():
+                previous = None
+                changed_core = src.resolve() != jar_path.resolve()
+                if changed_core:
                     with tempfile.TemporaryDirectory(dir=sdir) as tmp:
                         staged = Path(tmp) / "server.jar"
                         shutil.copy2(src, staged)
-                        staged.replace(jar_path)
+                        if rt.deploy_cancel.is_set():
+                            raise RuntimeError("已取消部署")
+                        previous = storage.replace_core(staged, jar_path)
                 with self._state_lock:
-                    meta = self.instance_metas[key]
-                    if meta.pop("verified_server", None):
+                    meta = dict(self.instance_metas[key], custom_core=True)
+                    meta.pop("verified_server", None)
+                    try:
                         self._save_meta(key, meta)
+                    except Exception:
+                        if previous:
+                            previous.replace(jar_path)
+                        elif changed_core:
+                            jar_path.unlink(missing_ok=True)
+                        raise
+                    if self.custom_target == key and self.custom_jar == rt.deploy_jar:
+                        self.custom_jar = self.custom_target = ""
                 log_k(f"已使用本地核心：{src.name}")
                 if ver_id in self.version_map:
                     try:
@@ -1573,14 +1654,20 @@ class BridgeAPI:
                         pass
             else:
                 v_entry = self.version_map.get(ver_id)
+                verified = self.instance_metas[key].get("verified_server") or {}
+                local_hash = None
+                if jar_path.is_file() and verified.get("version") == ver_id and verified.get("java") and verified.get("sha1"):
+                    local_hash = core.sha1_of_file(jar_path).lower()
+                    if local_hash == verified["sha1"]:
+                        v_entry = None
                 if not v_entry:
                     if jar_path.exists():
-                        log_k("版本清单尚未就绪，直接复用本地已有 server.jar 秒启动。")
+                        log_k("正在检查本地 server.jar。")
                         cached = self.instance_metas[key].get("verified_server") or {}
                         if cached:
-                            if cached.get("version") != ver_id or core.sha1_of_file(jar_path).lower() != cached.get("sha1"):
+                            if cached.get("version") != ver_id or (local_hash or core.sha1_of_file(jar_path).lower()) != cached.get("sha1"):
                                 raise RuntimeError("本地服务端版本或文件校验不匹配，请刷新版本清单")
-                            required_java = int(cached["java"])
+                            required_java = int(cached.get("java") or required_java)
                         else:
                             required_java = core.guess_required_java_major(ver_id)
                     elif self.loading_versions:
@@ -1617,16 +1704,18 @@ class BridgeAPI:
                         else:
                             urls = all_urls
                         log_k(f"准备下载 {ver_id} 服务端（需 Java {required_java}）...")
-                        core.download_file_with_fallback(urls, jar_path, prog_cb, log_k, expected_sha1=s_sha1, stop_flag=self.cancel_event)
+                        core.download_file_with_fallback(urls, jar_path, prog_cb, log_k, expected_sha1=s_sha1, stop_flag=rt.deploy_cancel)
                     else:
                         log_k(f"本地已存在完整 {ver_id} 的 server.jar，跳过下载。")
 
                     if not offline and s_sha1:
                         with self._state_lock:
-                            meta = self.instance_metas[key]
+                            meta = dict(self.instance_metas[key], custom_core=False)
                             meta["verified_server"] = dict(version=ver_id, java=required_java, sha1=s_sha1.lower())
                             self._save_meta(key, meta)
 
+            if rt.deploy_cancel.is_set():
+                raise RuntimeError("已取消部署")
             # Java 环境（严格精确匹配）
             java_exe: Path | None = None
             if rt.deploy_java and Path(rt.deploy_java).exists():
@@ -1639,10 +1728,10 @@ class BridgeAPI:
                     log_k(f"[成功] 已复用精确匹配的 Java {required_java}：{java_exe}")
                 else:
                     log_k(f"未检测到 Java {required_java}，正在自动下载便携版 JRE...")
-                    java_exe = self._download_java(required_java, prog_cb, log_k)
+                    java_exe = core.install_java(self.runtime_root, required_java, prog_cb, log_k, rt.deploy_cancel)
 
             java_exe = core.java_binary(java_exe)
-            if self.cancel_event.is_set():
+            if self.cancel_event.is_set() or rt.deploy_cancel.is_set():
                 raise RuntimeError("退出期间已取消部署")
             core.write_eula(sdir)
             extra_props = self.instance_metas.get(key, {}).get("props")
@@ -1656,9 +1745,9 @@ class BridgeAPI:
             log_k(f"已配置：eula=true | 端口={port} | 正版验证={'关闭(支持离线)' if offline_mode else '开启'}")
 
             prog_cb(100.0, f"正在启动 {key}...")
-            cmd = [str(java_exe), f"-Xms{mem_gb}G", f"-Xmx{mem_gb}G", "-jar", "server.jar", "nogui"]
+            cmd = [str(java_exe), "-Xms1G", f"-Xmx{mem_gb}G", "-jar", "server.jar", "nogui"]
             with self._state_lock:
-                if self._exiting or self.cancel_event.is_set():
+                if self._exiting or self.cancel_event.is_set() or rt.deploy_cancel.is_set():
                     raise RuntimeError("退出期间已取消开服")
                 rt.proc = subprocess.Popen(
                     cmd,
@@ -1688,6 +1777,11 @@ class BridgeAPI:
             rt.progress_pct = 0.0
             rt.progress_text = "已停止"
         except Exception as e:
+            if rt.deploy_cancel.is_set():
+                rt.progress_pct = 0
+                rt.progress_text = "已取消部署"
+                log_k("[提示] 已取消部署")
+                return
             err_msg = str(e)
             diag = self._match_crash_text(err_msg)
             if diag:
@@ -1700,6 +1794,7 @@ class BridgeAPI:
             with self._state_lock:
                 rt.online_players.clear()
                 rt.proc = None
+                rt.stopping = False
                 rt.busy = False
                 if not self._exiting and not any(x.busy for x in self.instances.values()):
                     self.cancel_event.clear()
@@ -1733,8 +1828,14 @@ class BridgeAPI:
             pool.shutdown(wait=False, cancel_futures=True)
         raise RuntimeError(f"获取版本详情失败：{last_err}")
 
-    def _download_java(self, major: int, prog_cb, log_k) -> Path:
-        return core.install_java(self.runtime_root, major, prog_cb, log_k, self.cancel_event)
+    @serialized
+    def cancel_deploy(self, key=""):
+        rt = self.instances.get(key or self.active_key)
+        if not rt or not rt.busy:
+            return {"ok": False, "error": "部署已结束，请检查服务器状态"}
+        rt.deploy_cancel.set()
+        rt.progress_text = "正在取消部署…"
+        return {"ok": True}
 
     def stop_server(self, key: str = "") -> dict:
         target = key or self.active_key
@@ -1743,6 +1844,7 @@ class BridgeAPI:
             return {"ok": False, "error": "该服务器当前未运行"}
         try:
             rt.write_stdin("stop\n")
+            rt.stopping = True
             self._log("[关服] 正在发送安全关服指令 stop ...", key=target)
             return {"ok": True}
         except Exception as e:
@@ -1751,9 +1853,12 @@ class BridgeAPI:
     def stop_all_servers(self) -> dict:
         cnt = 0
         for _k, rt in list(self.instances.items()):
+            if rt.busy:
+                rt.deploy_cancel.set()
             if rt.is_running() and rt.proc and rt.proc.stdin:
                 try:
                     rt.write_stdin("stop\n")
+                    rt.stopping = True
                     cnt += 1
                 except Exception:
                     pass
@@ -1813,6 +1918,9 @@ class BridgeAPI:
         try:
             archive = None
             backups = target / "backups"
+            for old in target.glob("world_backup_*"):
+                if old.is_dir() and not old.is_symlink() and not old.is_junction() and (old / "level.dat").is_file():
+                    storage.archive(old, self._backup_path(target, "pre_import"))
             if backups.exists():
                 archive = self.data_dir / "backups" / f"{key}_{uuid.uuid4().hex}"
                 archive.parent.mkdir(parents=True, exist_ok=True)
@@ -1831,6 +1939,26 @@ class BridgeAPI:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def _save_settings(self, key, meta, extra, existing_only=False):
+        # Publish the in-memory snapshot only after both disk writes succeed.
+        path = Path(meta["path"]) / "server.properties"
+        previous = path.read_bytes() if path.exists() else None
+        if existing_only and previous is None:
+            return self._save_meta(key, meta)
+        core.update_server_properties(path, port=meta["port"], online_mode=not meta["offline_mode"],
+                                      extra_props=extra)
+        try:
+            self._save_meta(key, meta)
+        except Exception:
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+                    rollback = Path(temp) / path.name
+                    rollback.write_bytes(previous)
+                    rollback.replace(path)
+            raise
+
     def _save_meta(self, key: str, meta: dict) -> None:
         sdir = Path(meta.get("path") or (self.server_root / key))
         sdir.mkdir(parents=True, exist_ok=True)
@@ -1838,6 +1966,7 @@ class BridgeAPI:
         core.write_instance_meta(sdir, clean)
         meta["path"] = sdir
         self.instance_metas[key] = meta
+        self._port_suggestion = (0, 25565)
 
     @staticmethod
     def _whitelist_status(rt):
@@ -1906,9 +2035,10 @@ class BridgeAPI:
         except (OSError, ValueError, RuntimeError) as exc:
             return {"ok": False, "error": f"白名单操作失败：{exc}"}
 
+    @serialized
     def get_instance_settings(self, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "请先选择或创建一个服务器存档", "rule_defs": core.GAMERULE_DEFS}
         sdir = Path(meta.get("path") or (self.server_root / target))
@@ -1926,6 +2056,7 @@ class BridgeAPI:
             "version": str(meta.get("version", "")),
             "running": bool(rt and rt.is_running()),
             "whitelist": self._whitelist_status(rt) if rt else None,
+            "world_name": storage.world_path(sdir).name,
             "rule_defs": core.GAMERULE_DEFS,
             "gamerules": dict(meta.get("gamerules") or {}),
             "props": merged_props,
@@ -1936,7 +2067,7 @@ class BridgeAPI:
     @serialized
     def apply_gamerule(self, rule_key: str, value: bool, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "请先选中一个存档"}
         val = bool(value)
@@ -1947,14 +2078,9 @@ class BridgeAPI:
             props = dict(meta.get("props") or {})
             props["pvp"] = val
             meta["props"] = props
-            sdir = Path(meta.get("path") or (self.server_root / target))
-            core.update_server_properties(
-                sdir / "server.properties",
-                port=int(meta.get("port", 25565) or 25565),
-                online_mode=not bool(meta.get("offline_mode", True)),
-                extra_props={"pvp": val},
-            )
-        self._save_meta(target, meta)
+            self._save_settings(target, meta, {"pvp": val})
+        else:
+            self._save_meta(target, meta)
         ver = str(meta.get("version", ""))
         cmd = core.format_gamerule_command(str(rule_key), val, ver)
         rt = self.instances.get(target)
@@ -2000,7 +2126,7 @@ class BridgeAPI:
     @serialized
     def save_server_props(self, props: dict, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "请先选中一个存档"}
         if not isinstance(props, dict):
@@ -2027,14 +2153,7 @@ class BridgeAPI:
         rules = dict(meta.get("gamerules") or {})
         rules["pvp"] = clean_props["pvp"]
         meta["gamerules"] = rules
-        self._save_meta(target, meta)
-        sdir = Path(meta.get("path") or (self.server_root / target))
-        core.update_server_properties(
-            sdir / "server.properties",
-            port=int(meta.get("port", 25565) or 25565),
-            online_mode=not bool(meta.get("offline_mode", True)),
-            extra_props=clean_props,
-        )
+        self._save_settings(target, meta, clean_props)
         rt = self.instances.get(target)
         live_applied = False
         if rt and rt.is_running() and rt.proc and rt.proc.stdin:
@@ -2064,7 +2183,7 @@ class BridgeAPI:
     @serialized
     def apply_crash_fix(self, action: str, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "未找到当前存档"}
         rt = self._get_rt(target, Path(meta["path"]))
@@ -2099,15 +2218,17 @@ class BridgeAPI:
             core.write_eula(sdir)
             note = "已自动写入 eula=true"
         elif action == "unlock_session":
-            lock_f = sdir / "world" / "session.lock"
+            lock_f = storage.world_path(sdir) / "session.lock"
             if lock_f.exists():
                 lock_f.unlink(missing_ok=True)
             note = "已清理残留的 session.lock 锁文件"
         elif action == "redownload_jar":
+            if meta.get("custom_core"):
+                return {"ok": False, "error": "本地核心已保护，请在配置中手动切换为官方核心"}
             self.custom_jar = ""
             jar_f = sdir / "server.jar"
             if jar_f.exists():
-                jar_f.unlink(missing_ok=True)
+                self._retire_core(sdir)
             note = "已删除损坏核心，正在重新下载"
         elif action == "repair_json_configs":
             import json as _json
@@ -2143,6 +2264,8 @@ class BridgeAPI:
             )
             note = "已清空 server-ip 错误绑定"
         elif action == "clear_custom_jar":
+            if meta.get("custom_core"):
+                return {"ok": False, "error": "请先在配置中确认切换为官方核心"}
             self.custom_jar = ""
             note = "已清除误选的本地 JAR，恢复自动下载正牌服务端"
         elif action == "switch_source_retry":
@@ -2174,22 +2297,37 @@ class BridgeAPI:
             time.sleep(15.0)
             if getattr(self, "_shutting_down", False):
                 break
-            now = time.time()
-            for k, rt in list(self.instances.items()):
-                if not rt.is_running() or "done" not in rt.alerted or rt.backing_up:
+            self._auto_backup_tick(time.time())
+
+    def _auto_backup_tick(self, now):
+        for k, rt in list(self.instances.items()):
+            try:
+                if not rt.is_running() or "done" not in rt.alerted or rt.backing_up or rt.restoring or rt.stopping:
                     continue
-                meta = self.instance_metas.get(k, {})
-                mins = int(meta.get("auto_backup_mins", 0) or 0)
-                if mins <= 0:
+                mins = storage.number(self.instance_metas.get(k, {}).get("auto_backup_mins"), 0, 0, 1440)
+                if not mins:
                     continue
                 if rt.last_auto_backup_ts <= 0:
                     rt.last_auto_backup_ts = now
-                    continue
                 if now - rt.last_auto_backup_ts >= mins * 60:
-                    rt.last_auto_backup_ts = now
                     with self._state_lock:
                         if self.instances.get(k) is rt and rt.is_running():
-                            self._queue_backup(k, "auto_world", True)
+                            result = self._queue_backup(k, "auto_world", True)
+                            if not result["ok"]:
+                                raise RuntimeError(result["error"])
+                            rt.last_auto_backup_ts = now
+            except Exception as exc:
+                rt.backup_status = f"自动备份失败：{exc}"
+                rt.backup_revision += 1
+                self._log("[错误] " + rt.backup_status, key=k)
+
+    @staticmethod
+    def _archive_world(rt, world, target):
+        free = shutil.disk_usage(world).free / 1048576
+        def progress(i, count, done, total):
+            rt.backup_status = (f"压缩 {world.name} · {i}/{count} 文件 · {done / 1048576:.1f}/{total / 1048576:.1f} MB"
+                                f" · {100 * done / max(1, total):.0f}% · 开始时可用 {free:.0f} MB")
+        storage.archive(world, target, progress)
 
     @staticmethod
     def _backup_path(sdir, prefix):
@@ -2202,11 +2340,14 @@ class BridgeAPI:
             return {"ok": False, "error": "正在部署、备份或回档，请稍后再试"}
         out = self._backup_path(rt.server_dir, prefix)
         rt.backing_up = True
+        rt.backup_status = "正在准备备份…"
         try:
             threading.Thread(target=self._perform_backup, args=(rt, out, silent), daemon=True).start()
             return {"ok": True, "name": out.name}
         except Exception as exc:
             rt.backing_up = False
+            rt.backup_status = f"备份失败：{exc}"
+            rt.backup_revision += 1
             return {"ok": False, "error": str(exc)}
 
     def _perform_backup(self, rt, out_zip, silent=False):
@@ -2217,30 +2358,25 @@ class BridgeAPI:
         paused_save = False
         try:
             bdir.mkdir(exist_ok=True)
-            if not (sdir / "world" / "level.dat").is_file():
-                raise RuntimeError("找不到 world/level.dat")
+            world = storage.world_path(sdir)
+            if not (world / "level.dat").is_file():
+                raise RuntimeError("找不到世界目录中的 level.dat")
+            if rt.is_running() and (not rt.proc.stdin or rt.stopping):
+                raise RuntimeError("服务器正在关服或无法接收保存指令")
             if rt.is_running() and rt.proc.stdin:
                 with rt.lock:
                     log_idx = rt.log_total
                 paused_save = True
                 rt.write_stdin("save-off\nsave-all flush\n")
                 deadline = time.monotonic() + 30
-                while not any("Saved the game" in x["t"] for x in rt.logs_since(log_idx)[0]):
+                while not any(self._strip_log_body(x["t"])[0].strip() == "Saved the game" for x in rt.logs_since(log_idx)[0]):
                     if time.monotonic() >= deadline or not rt.is_running():
                         raise RuntimeError("未收到世界保存确认，已取消本次备份")
                     time.sleep(0.1)
-            core.check_space(bdir, sum(p.stat().st_size for p in (sdir / "world").rglob("*") if p.is_file()))
-            with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED) as zf:
-                for fp in (sdir / "world").rglob("*"):
-                    if not fp.is_file():
-                        continue
-                    # 跳过 Windows 下被服务端独占锁定的 session.lock，防止在线热备份报 PermissionError
-                    if fp.name.lower() == "session.lock":
-                        continue
-                    zf.write(fp, fp.relative_to(sdir))
-            partial.rename(out_zip)
+            self._archive_world(rt, world, out_zip)
+            rt.backup_status = "备份完成 · " + time.strftime("%H:%M:%S")
             if silent:
-                keep = max(1, int(meta.get("backup_keep_count", 5) or 5))
+                keep = storage.number(meta.get("backup_keep_count"), 5, 1, 50)
                 autos = sorted(bdir.glob("auto_world_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
                 for old in autos[keep:]:
                     try:
@@ -2255,6 +2391,7 @@ class BridgeAPI:
                 partial.unlink(missing_ok=True)
             except OSError:
                 pass
+            rt.backup_status = f"备份失败：{e}"
             self._log(f"[错误] 备份失败：{e}", key=target)
             return None
         finally:
@@ -2264,22 +2401,23 @@ class BridgeAPI:
                 except Exception as exc:
                     self._log(f"[错误] 请手动执行 save-on 恢复自动保存：{exc}", key=target)
             rt.backing_up = False
+            rt.backup_revision += 1
 
     @serialized
     def backup_world(self, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "请先选中一个存档"}
         sdir = Path(meta["path"])
-        if not (sdir / "world" / "level.dat").is_file():
-            return {"ok": False, "error": "还没有检测到 world/level.dat"}
+        if not (storage.world_path(sdir) / "level.dat").is_file():
+            return {"ok": False, "error": "还没有检测到当前世界的 level.dat"}
         return self._queue_backup(target, "world", False)
 
     @serialized
     def set_backup_policy(self, auto_mins: int, keep_count: int, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "请先选中一个存档"}
         mins = _safe_int(auto_mins, 0, 0, 1440)
@@ -2296,7 +2434,7 @@ class BridgeAPI:
 
     def list_backups(self, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": True, "items": []}
         sdir = Path(meta.get("path") or (self.server_root / target))
@@ -2308,6 +2446,8 @@ class BridgeAPI:
             st = zp.stat()
             if zp.name.startswith("auto_world_"):
                 kind = "自动"
+            elif zp.name.startswith("pre_import_"):
+                kind = "导入前"
             elif zp.name.startswith("pre_restore_"):
                 kind = "回档前"
             else:
@@ -2323,7 +2463,7 @@ class BridgeAPI:
     @serialized
     def delete_backup(self, zip_name: str, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "未找到当前存档"}
         if self._get_rt(target).restoring:
@@ -2348,7 +2488,7 @@ class BridgeAPI:
         if self._exiting or self.cancel_event.is_set():
             return {"ok": False, "error": "正在安全退出或取消部署，请稍后再试"}
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         if not meta:
             return {"ok": False, "error": "未找到当前存档"}
         zn = (zip_name or "").strip()
@@ -2384,11 +2524,14 @@ class BridgeAPI:
         raise ValueError("备份缺少有效的 level.dat")
 
     @staticmethod
-    def _stage_world(zp, stage):
+    def _stage_world(zp, stage, progress=None):
         with zipfile.ZipFile(zp) as zf:
             prefix = BridgeAPI._world_prefix(zf)
-            core.check_space(stage, sum(i.file_size for i in zf.infolist()))
-            for info in zf.infolist():
+            entries = zf.infolist()
+            total = sum(i.file_size for i in entries)
+            core.check_space(stage, total)
+            done = 0
+            for idx, info in enumerate(entries, 1):
                 name = info.filename
                 if not name.startswith(prefix):
                     raise ValueError("备份包含世界目录外的文件")
@@ -2405,6 +2548,9 @@ class BridgeAPI:
                 dest.parent.mkdir(exist_ok=True, parents=True)
                 with zf.open(info) as src, dest.open("xb") as out:
                     shutil.copyfileobj(src, out)
+                done += info.file_size
+                if progress:
+                    progress(f"解压校验 · {idx}/{len(entries)} 文件 · {done / 1048576:.1f}/{total / 1048576:.1f} MB · {100 * done / max(1, total):.0f}%")
         BridgeAPI._validate_level(stage)
 
     @staticmethod
@@ -2420,14 +2566,15 @@ class BridgeAPI:
 
     def _restore_worker(self, rt, zp, meta):
         target, sdir = rt.key, rt.server_dir
-        rt.progress_text = f"正在检查备份 {zp.name}..."
+        restart = False
+        rt.backup_status = rt.progress_text = f"正在检查备份 {zp.name}..."
         running = False
         try:
             with tempfile.TemporaryDirectory(dir=sdir, prefix=".restore-") as tmp:
                 stage = Path(tmp) / "world"
                 stage.mkdir()
-                self._stage_world(zp, stage)
-                world = sdir / "world"
+                self._stage_world(zp, stage, lambda text: setattr(rt, "backup_status", text))
+                world = storage.world_path(sdir)
                 if world.exists():
                     pre_need = sum(fp.stat().st_size for fp in world.rglob("*") if fp.is_file() and fp.name.lower() != "session.lock")
                     core.check_space(sdir, pre_need)
@@ -2442,23 +2589,8 @@ class BridgeAPI:
                 old = sdir / (".previous-" + uuid.uuid4().hex)
                 if world.exists():
                     pre = self._backup_path(sdir, "pre_restore")
-                    partial = pre.with_suffix(".part")
-                    try:
-                        with rt.monitor._scan_lock:
-                            with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED) as out:
-                                for fp in world.rglob("*"):
-                                    if fp.is_file() and fp.name.lower() != "session.lock":
-                                        out.write(fp, fp.relative_to(sdir))
-                        with zipfile.ZipFile(partial) as check:
-                            if check.testzip():
-                                raise RuntimeError("保护备份校验失败")
-                        partial.rename(pre)
-                    finally:
-                        try:
-                            partial.unlink(missing_ok=True)
-                        except OSError:
-                            pass
                     with rt.monitor._scan_lock:
+                        self._archive_world(rt, world, pre)
                         world.rename(old)
                 try:
                     stage.rename(world)
@@ -2472,17 +2604,19 @@ class BridgeAPI:
                         shutil.rmtree(old)
                     except OSError:
                         self._log(f"[提醒] 旧世界临时副本保留于 {old}", key=target)
-                rt.progress_text = "回档完成"
+                rt.backup_status = rt.progress_text = "回档完成"
                 self._log(f"[成功] 已从 {zp.name} 回档", key=target)
                 restart = running
         except Exception as exc:
+            rt.backup_status = f"回档失败：{exc}"
             rt.progress_text = "回档失败"
             self._log(f"[错误] 回档失败：{exc}", key=target)
-            if running and rt.proc is None and (sdir / "world").exists():
+            if running and rt.proc is None and world.exists():
                 restart = True
         finally:
             with self._state_lock:
                 rt.restoring = False
+                rt.backup_revision += 1
                 if restart and not self._exiting:
                     result = self.start_server({**meta, "key": target, "eula": True})
                     if not result["ok"]:
@@ -2495,7 +2629,7 @@ class BridgeAPI:
 
     def open_server_dir(self, key: str = "") -> dict:
         target = key or self.active_key
-        meta = self.instance_metas.get(target)
+        meta = dict(self.instance_metas.get(target) or {})
         path = Path(meta["path"]) if meta else self.server_root
         path.mkdir(parents=True, exist_ok=True)
         os.startfile(str(path))
@@ -2607,6 +2741,10 @@ class BridgeAPI:
         return {"ok": True}
 
     # ---------------- 内置原版离线客户端 API ----------------
+    def refresh_installed(self):
+        self.client.invalidate_installed()
+        return {"ok": True}
+
     def get_client_state(self, cursor: int = 0) -> dict:
         return self.client.get_state(cursor)
 
@@ -2689,13 +2827,11 @@ class BridgeAPI:
             world_src = None
             if (src / "level.dat").is_file():
                 world_src = src
-            elif (src / "world" / "level.dat").is_file():
-                world_src = src / "world"
             else:
-                for child in src.iterdir():
-                    if child.is_dir() and (child / "level.dat").is_file():
-                        world_src = child
-                        break
+                candidates = [child for child in src.iterdir() if child.is_dir() and (child / "level.dat").is_file()]
+                if len(candidates) > 1:
+                    return {"ok": False, "error": "发现多个世界，请直接选择要导入的世界文件夹"}
+                world_src = candidates[0] if candidates else None
 
             if world_src is None:
                 return {"ok": False, "error": "所选文件夹里未找到 level.dat（请选择你的单人存档文件夹，例如 .minecraft\\saves\\我的世界）"}
@@ -2703,7 +2839,7 @@ class BridgeAPI:
             meta = self.instance_metas[self.active_key]
             srv_dir = Path(meta.get("path") or (self.server_root / self.active_key))
             srv_dir.mkdir(parents=True, exist_ok=True)
-            dst_world = srv_dir / "world"
+            dst_world = storage.world_path(srv_dir)
 
             src_real, dst_real = world_src.resolve(), dst_world.resolve()
             if src_real.is_relative_to(dst_real) or dst_real.is_relative_to(src_real):
@@ -2715,18 +2851,20 @@ class BridgeAPI:
                 shutil.copytree(world_src, stage, ignore=shutil.ignore_patterns("session.lock"))
                 self._validate_level(stage)
                 if dst_world.exists():
-                    backup_name = f"world_backup_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+                    pre = self._backup_path(srv_dir, "pre_import")
+                    backup_name = pre.name
                     with rt.monitor._scan_lock if rt else threading.Lock():
-                        dst_world.rename(srv_dir / backup_name)
+                        storage.archive(dst_world, pre)
+                        dst_world.rename(Path(temp) / "previous")
                 try:
                     stage.rename(dst_world)
                 except Exception:
                     if backup_name:
-                        (srv_dir / backup_name).rename(dst_world)
+                        (Path(temp) / "previous").rename(dst_world)
                     raise
                 if rt:
                     rt.monitor.invalidate()
-            self._log(f"[成功] 已导入本地世界存档：{world_src.name} → {srv_dir.name}\\world" + (f"（原存档已自动备份为 {backup_name}）" if backup_name else ""))
+            self._log(f"[成功] 已导入本地世界存档：{world_src.name} → {dst_world}" + (f"（原存档已自动备份为 {backup_name}）" if backup_name else ""))
             return {
                 "ok": True,
                 "world_name": world_src.name,

@@ -88,7 +88,9 @@ class StabilityTests(unittest.TestCase):
         result = self.api.import_world_save(str(src))
         self.assertTrue(result["ok"])
         self.assertEqual((dst / "level.dat").read_bytes(), level)
-        self.assertEqual((self.dir / result["backup_name"] / "level.dat").read_bytes(), b"old")
+        with zipfile.ZipFile(self.dir / "backups" / result["backup_name"]) as backup:
+            self.assertIsNone(backup.testzip())
+            self.assertEqual(backup.read("world/level.dat"), b"old")
 
     def test_download_truncated_and_retry(self):
         class Handler(BaseHTTPRequestHandler):

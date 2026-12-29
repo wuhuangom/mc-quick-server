@@ -24,7 +24,7 @@
 
 ---
 
-> 当前版本：**v1.4.1**（仅支持 Windows 10 / 11，64 位）
+> 当前版本：**v1.4.2**（仅支持 Windows 10 / 11，64 位）
 
 ## 界面预览
 
@@ -36,6 +36,14 @@
 
 ### 内置原版离线客户端（口令直连与进服检测）
 ![启动游戏](docs/images/screenshot-client.png)
+
+## v1.4.2 存档保护与部署优化
+
+- 备份、导入、回档和世界大小统计跟随实例内的单层 `level-name` 目录。导入前生成可回档的 ZIP，删除实例时一并保留旧版导入副本。发现多个候选世界会提示重新选择。
+- 备份完成后校验 ZIP 并刷新列表，显示进度、可用空间、最近自动备份和失败原因。隔离定时任务异常，修复损坏回档的二次报错和聊天误触发保存确认。
+- 扫描已有服务器时读取原端口、验证模式与核心版本。未知版本可在配置中补填。保留本地核心，切换前确认，旧核心存放于 `backups/cores`。修复保存失败导致配置不一致的问题。
+- 支持单独取消部署，服务器初始堆调整为 1 GB，最大堆沿用所选内存。统一邀请口令、游戏直连和联机检测的地址校验。
+- 缓存已安装版本和在线版本列表，减少后台轮询。自动模式并发请求版本源，大文件下载自适应调节并发。修复下载残留清理和客户端线程启动失败后无法退出的问题。
 
 ## v1.4.1 稳定性与细节修复
 
@@ -88,10 +96,10 @@
 
 - **一键下载并开服**：自动获取官方原版版本清单与 `server.jar`，自动识别版本所需的 Java 大版本（Java 8 / 17 / 21 / 25 等），优先复用本机 Java，缺失时自动下载便携版 JRE。
 - **内置原版离线客户端**：无需额外安装启动器，填入 3~16 位英文/数字/下划线角色名即可下载并启动对应原版游戏；支持「复制口令给朋友」与「粘贴口令自动填」一键直连。
-- **32 线程并发分段下载 + 自动切源**：
+- **最高 32 线程并发分段下载 + 自动切源**：
   - 针对 `BMCLAPI 国内镜像` 与 `Mojang 官方源` 并发测延迟择优；
   - `BMCLAPI` 采用单次 302 跳转锁节点策略，避免触发短时限流；
-  - 大文件（`server.jar`、便携版 `JRE`、`client.jar`）启用 32 线程 HTTP `Range` 并发下载（`requests.Session` 连接池复用 + SHA1 校验），探测失败秒切备用源，低速（`< 1 MB/s`）自动换源。
+  - 大文件（`server.jar`、便携版 `JRE`、`client.jar`）启用最高 32 线程 HTTP `Range` 并发下载（`requests.Session` 连接池复用 + SHA1 校验），探测失败秒切备用源，低速（`< 1 MB/s`）自动换源。
 - **联机辅助**：
   - 自动检测 Radmin VPN（`26.x.x.x`）IP 与 Windows 防火墙状态，支持一键 UAC 放行端口；
   - 可视化中文游戏规则与 `server.properties` 设置（运行中热生效，自动适配 MC `1.21.11+ / 26.x` 新版 `snake_case` 规则名与旧版规则名，中文欢迎语 MOTD 自动转义防乱码）；
@@ -105,7 +113,7 @@
 1. **安装并连入同一个 Radmin VPN 房间**（房主和朋友都要装）  
    房主点「网络 → 创建网络」，朋友点「网络 → 加入网络」输入同一房间名和密码。
 2. **房主一键开服**  
-   打开 `MC-Quick-Server-v1.4.1.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
+   打开 `MC-Quick-Server-v1.4.2.exe`，新建或选择存档后点击「一键启动服务器」。若朋友连不上，点左侧「联机设置 → 一键放行防火墙」。
 3. **直接启动游戏进服**  
    点左侧「启动游戏」，填写角色名。房主可点「复制口令给朋友」，朋友复制后点「粘贴口令自动填」，最后点「一键下载并启动游戏」即可自动直连。
 
@@ -124,10 +132,11 @@
 pip install -r requirements.txt
 
 # 2. 直接运行源码
+# 使用 Python 3.12
 python mc_webview_app.py
 
 # 3. 本地打包单文件 EXE（Windows PowerShell）
-pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --hidden-import=PIL.IcoImagePlugin --hidden-import=PIL.PngImagePlugin --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.4.1" mc_webview_app.py
+pyinstaller --noconfirm --onefile --windowed --icon="ui\app.ico" --add-data="ui;ui" --collect-data="minecraft_launcher_lib" --exclude-module=numpy --hidden-import=pystray._win32 --hidden-import=PIL.IcoImagePlugin --hidden-import=PIL.PngImagePlugin --exclude-module=pygments --exclude-module=scipy --exclude-module=matplotlib --exclude-module=pandas --exclude-module=pygame --exclude-module=IPython --exclude-module=pytest --name="MC-Quick-Server-v1.4.2" mc_webview_app.py
 ```
 
 > 推送 `vX.Y.Z` 格式的 Git 标签后，GitHub Actions 会自动运行测试、校验版本号、打包 EXE 并发布对应 Release。

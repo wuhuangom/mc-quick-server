@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>MC 原版一键开服器 v1.4.1</title>
+<title>MC 原版一键开服器 v1.4.2</title>
 <style>
   :root {
     --bg: #070b14;
@@ -883,7 +883,7 @@
     <rect x="6" y="4" width="4" height="4" fill="#34d399" opacity="0.7"/>
     <rect x="22" y="3" width="5" height="4" fill="#34d399" opacity="0.6"/>
   </svg>
-  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.4.1</div>
+  <div class="boot-title" id="bootTitleText">MC 原版一键开服器 v1.4.2</div>
   <div class="boot-spinner"></div>
   <div class="boot-sub" id="bootSubText">正在加载存档与本地环境，请稍候…</div>
 </div>
@@ -896,7 +896,7 @@
       <rect x="18" y="12" width="8" height="7" fill="#10b981"/>
       <rect x="28" y="12" width="6" height="4" fill="#10b981"/>
     </svg>
-    <span id="tbTitleText">MC 原版一键开服器 v1.4.1</span>
+    <span id="tbTitleText">MC 原版一键开服器 v1.4.2</span>
   </div>
   <div class="tb-controls">
     <button class="tb-btn" title="最小化到系统托盘" aria-label="最小化到系统托盘" onclick="hideInTray()">
@@ -930,7 +930,7 @@
       </svg>
       <div>
         <div class="brand-title">MC 一键开服器</div>
-        <div class="brand-sub" id="brandVerText">v1.4.1 完整版</div>
+        <div class="brand-sub" id="brandVerText">v1.4.2 完整版</div>
       </div>
     </div>
 
@@ -1042,7 +1042,7 @@
         </button>
         <button class="btn btn-danger-solid btn-lg" id="btnStop" onclick="stopActive()" disabled>
           <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          安全关服 (stop)
+          <span id="stopLabel">安全关服 (stop)</span>
         </button>
         <div class="action-right">
           <button class="btn" onclick="backupActive()">备份存档</button>
@@ -1219,6 +1219,9 @@
               <button class="btn btn-sm btn-primary" onclick="backupAndRefresh()">立即备份</button>
             </div>
           </div>
+          <div id="worldInfo" style="margin:8px 0;color:var(--muted)"></div>
+          <div id="backupStatus" aria-live="polite"></div>
+          <progress id="backupProgress" max="100" hidden style="width:100%"></progress>
           <div class="backup-list" id="backupList">
             <div style="color:var(--muted);font-size:12px">暂无备份记录</div>
           </div>
@@ -1378,7 +1381,7 @@
             <div style="font-size:13.5px;font-weight:700">已安装的原版客户端（自动检测）</div>
             <div style="display:flex;align-items:center;gap:8px">
               <span style="font-size:11.5px;color:var(--muted)" id="clDirHint"></span>
-              <button class="btn btn-sm" onclick="pollClientState()">重新检测</button>
+              <button class="btn btn-sm" onclick="api().refresh_installed().then(pollClientState)">重新检测</button>
             </div>
           </div>
           <div id="clInstalledWrap" style="display:flex;gap:8px;flex-wrap:wrap"></div>
@@ -1422,7 +1425,7 @@
             <button class="btn" id="srcBtnMirror" onclick="setDownloadSource('mirror')">仅国内镜像（BMCLAPI）</button>
             <button class="btn" id="srcBtnOfficial" onclick="setDownloadSource('official')">仅官方源（Mojang）</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:8px">自动模式并发测延迟并选用最快源（已移除证书失效的 FastMCMirror），服务端核心与客户端资源均启用 32 线程并发加速。</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:8px">自动模式并发测延迟并选用最快源（已移除证书失效的 FastMCMirror），大文件根据文件大小与历史速度调整并发，最高 32 线程。</div>
         </div>
 
         <div class="card">
@@ -1639,8 +1642,9 @@
     </div>
     <div class="form-row">
       <div class="field">
-        <label>MC 原版版本（不可更改）</label>
-        <input class="input mono" id="esVersion" readonly />
+        <label>MC 版本（未识别时可填写）</label>
+        <input class="input mono" id="esVersion" readonly placeholder="例如 1.20.1" />
+        <label id="coreMode" style="display:none"><input id="useOfficial" type="checkbox" /> 备份本地核心并切回官方原版</label>
       </div>
       <div class="field">
         <label>分配内存 (GB)</label>
@@ -1722,6 +1726,7 @@ function switchPage(id) {
   if (id === "settings") { loadJavas(); refreshDisk(); }
   if (id === "client" || id === "settings") refreshMemory();
   if (id === "console") refreshMetrics();
+  if (id === "client") pollClientState();
   if (id === "rules") loadRulesPage();
 }
 
@@ -1999,11 +2004,16 @@ async function boot() {
     try { api().notify_ui_ready(); } catch (e) {}
   }
   refreshMetrics();
-  setInterval(refreshMetrics, 2000);
+  setInterval(() => { if (!document.hidden) refreshMetrics(); }, 2000);
   refreshDisk(true);
   if (INIT?.auto_update) setTimeout(() => checkBuild(false), 1200);
-  setInterval(pollState, 320);
-  setInterval(pollClientState, 500);
+  async function tick() {
+    await pollState();
+    if (!document.hidden && currentPageId === "client") await pollClientState();
+    setTimeout(tick, document.hidden ? 4000 : (STATE?.active_running || STATE?.active_busy ? 400 : 800));
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollState(); });
+  tick();
 }
 
 let clLogCursor = 0;
@@ -2055,7 +2065,7 @@ async function setDownloadSource(mode) {
     updateDownloadSourceUI(r.mode);
     clVersionsLoaded = false;
     toast("已切换下载源，正在重新拉取版本列表...");
-    api().refresh_versions();
+    // The selected source refreshes its manifest in the backend.
   }
 }
 
@@ -2124,13 +2134,16 @@ async function pasteInviteCode() {
   if (!text) {
     try { text = await navigator.clipboard.readText(); } catch (e) {}
   }
-  const m = String(text).match(/MCJOIN\|([^|\s]+)\|([0-9a-zA-Z.\-:]+)/);
+  const m = String(text).match(/MCJOIN\|([^|\s]+)\|(\S+)/);
   if (!m) {
     toast("剪贴板里没找到有效口令（格式：MCJOIN|版本|IP:端口）", "warn");
     return;
   }
+  const checked = await api().validate_address(m[2]);
+  if (!checked.ok) return toast(checked.error, "warn");
   setSelectValueEnsure("clVer", m[1].trim());
-  document.getElementById("clJoinAddr").value = m[2].trim();
+  el("clJoinAddr").value = checked.address;
+  el("clJoinAddr").dataset.userEdited = "1";
   el("joinResults").replaceChildren();
   refreshMemory();
   document.getElementById("clAutoJoin").checked = true;
@@ -2306,6 +2319,18 @@ async function pollState() {
 
 function renderState(s, resetLogs) {
   const changed = STATE?.active_key !== s.active_key || STATE?.active_running !== s.active_running;
+  if (STATE?.manifest_revision !== s.manifest_revision) {
+    clVersionsLoaded = false;
+    if (el("newModal").classList.contains("show")) reloadNewModalVersions();
+  }
+  if (STATE?.active_key === s.active_key && STATE?.backup_revision !== s.backup_revision) {
+    if (currentPageId === "rules") loadBackupList();
+    if (s.backup_status) toast(s.backup_status, s.backup_status.includes("失败") ? "err" : "ok");
+  }
+  el("backupStatus").textContent = s.backup_status || "";
+  const progress = (s.backup_status || "").match(/(\d+)%/);
+  el("backupProgress").hidden = !progress;
+  if (progress) el("backupProgress").value = Number(progress[1]);
   STATE = s;
   if (changed) refreshMetrics();
   // 侧边栏运行计数
@@ -2347,7 +2372,8 @@ function renderState(s, resetLogs) {
     runSub.textContent = activeMeta ? `${activeMeta.name} · 端口 ${activeMeta.port}` : "请新建或选择存档";
   }
   document.getElementById("btnStart").disabled = s.active_running || s.active_busy;
-  document.getElementById("btnStop").disabled = !s.active_running;
+  el("btnStop").disabled = (!s.active_running && !s.deploying) || s.stopping;
+  el("stopLabel").textContent = s.stopping ? "正在关服…" : s.deploying ? "取消部署" : s.active_running && !s.whitelist_ready ? "取消启动" : "安全关服 (stop)";
   const editActiveBtn = document.getElementById("btnEditActiveSave");
   if (editActiveBtn) editActiveBtn.disabled = !s.active_key || s.active_running || s.active_busy;
 
@@ -2429,13 +2455,14 @@ function renderState(s, resetLogs) {
         <span class="pill ${i.running ? "run" : "off"}"><span class="dot ${i.running ? "green" : ""}"></span>${i.running ? "运行中" : "已停止"}</span>
       </div>
       <div class="save-meta">
-        <span class="chip">${esc(i.version || "自定义")}</span>
+        <span class="chip">${esc(i.version || "版本待填写")}${i.custom_core ? " · 本地核心" : ""}</span>
         <span class="chip">${i.auto_mem ? "自动 " + i.mem_gb + " GB" : i.mem_gb + " GB"}</span>
         <span class="chip">:${i.port}</span>
         <span class="chip">${i.offline_mode ? "支持离线" : "正版验证"}</span>
       </div>
       <div class="save-actions">
-        <button class="btn btn-sm btn-primary" onclick="enterAndStart('${escJs(i.key)}')">${i.running ? "进入控制台" : "启动"}</button>
+        <button class="btn btn-sm btn-primary" onclick="enterAndStart('${escJs(i.key)}')">${i.running || i.busy ? "进入控制台" : "启动"}</button>
+        ${i.deploying ? `<button class="btn btn-sm btn-danger" onclick="cancelDeploy('${escJs(i.key)}')">取消部署</button>` : ""}
         ${i.running ? `<button class="btn btn-sm btn-danger" onclick="stopKey('${escJs(i.key)}')">关服</button>` : ""}
         <button class="btn btn-sm" ${i.running || i.busy ? "disabled" : ""} onclick="openEditSaveModal('${escJs(i.key)}')">配置</button>
         <button class="btn btn-sm" onclick="backupKey('${escJs(i.key)}')">备份</button>
@@ -2459,19 +2486,31 @@ async function enterAndStart(k) {
   await api().select_instance(k);
   switchPage("console");
   const meta = STATE.instances.find(x => x.key === k);
-  if (meta && !meta.running) {
-    const res = await api().start_server({ key: meta.key, auto_mem: meta.auto_mem, name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
+  if (meta && !meta.running && !meta.busy) {
+    const res = await startExisting({ key: meta.key, auto_mem: meta.auto_mem, name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
     if (!res.ok) toast(res.error, "warn");
   }
+}
+async function startExisting(cfg) {
+  const result = await api().start_server(cfg);
+  if (result.confirm_core && await askConfirm("替换服务器核心", result.error, "备份并替换", true)) {
+    return api().start_server({...cfg, confirm_core:true});
+  }
+  return result;
 }
 async function startActive() {
   const meta = STATE?.instances?.find(x => x.key === STATE.active_key);
   if (!meta) return openNewModal();
-  const res = await api().start_server({ key: meta.key, auto_mem: meta.auto_mem, name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
+  const res = await startExisting({ key: meta.key, auto_mem: meta.auto_mem, name: meta.name, version: meta.version, port: meta.port, mem_gb: meta.mem_gb, offline_mode: meta.offline_mode, eula: true });
   if (!res.ok) toast(res.error, "warn");
   else toast("已开始启动，请看下方控制台日志");
 }
-async function stopActive() { const r = await api().stop_server(""); if (r.ok) toast("正在安全保存并关服..."); else toast(r.error, "warn"); }
+async function cancelDeploy(key) {
+  const r = await api().cancel_deploy(key);
+  toast(r.ok ? "正在取消部署，等待当前请求结束…" : r.error, r.ok ? "ok" : "warn");
+}
+async function stopActive() { if (STATE?.deploying) return cancelDeploy(STATE.active_key);
+  const r = await api().stop_server(STATE?.active_key || ""); if (r.ok) toast("正在安全保存并关服..."); else toast(r.error, "warn"); }
 async function stopKey(k) { const r = await api().stop_server(k); if (r.ok) toast("正在安全关服..."); else toast(r.error, "warn"); }
 async function stopAll() { const r = await api().stop_all_servers(); toast(`已向 ${r.count} 个服务器发送安全关服指令`); }
 async function copyCurrentAddr() {
@@ -2532,9 +2571,11 @@ async function reloadNewModalVersions() {
   const snap = document.getElementById("nmSnap").checked;
   const vs = await api().get_versions(snap);
   const sel = document.getElementById("nmVersion");
+  const previous = sel.value;
   sel.innerHTML = vs.length
     ? vs.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("")
     : `<option value="">版本清单加载中，请稍候...</option>`;
+  if (vs.includes(previous)) sel.value = previous;
 }
 let newServerSubmitting = false;
 async function submitNewServer(autoStart = true) {
@@ -2577,7 +2618,10 @@ async function openEditSaveModal(key) {
   if (meta.running || meta.busy) return toast("请先安全关服后再修改配置", "warn");
   editingSaveKey = meta.key;
   el("esName").value = meta.name || meta.key;
-  el("esVersion").value = meta.version || "自定义核心";
+  el("esVersion").value = meta.version || "";
+  el("esVersion").readOnly = !!meta.version;
+  el("coreMode").style.display = meta.custom_core ? "block" : "none";
+  el("useOfficial").checked = false;
   el("esPort").value = meta.port || 25565;
   el("esOffline").checked = !!meta.offline_mode;
   try {
@@ -2600,7 +2644,10 @@ async function submitEditServer() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return toast("端口号需在 1～65535 之间", "warn");
   }
+  const use_official = el("useOfficial").checked;
+  if (use_official && !await askConfirm("切回官方原版", "核心会保留在 backups/cores，下次开服将使用官方核心。确认切换？", "确认切换", true)) return;
   const r = await api().update_instance_config({
+    version: el("esVersion").value.trim(), use_official,
     key: editingSaveKey,
     name,
     mem_gb,
@@ -2793,6 +2840,7 @@ let currentPvpVal = true;
 async function loadRulesPage() {
   const s = await api().get_instance_settings("");
   rulesLoadedForKey = s.key || "";
+  el("worldInfo").textContent = s.world_name ? "当前世界目录 · " + s.world_name : (s.error || "");
   renderWhitelist(rulesLoadedForKey, s.whitelist);
   const runPill = document.getElementById("rulesRunPill");
   const subDesc = document.getElementById("rulesSubDesc");
@@ -2884,14 +2932,18 @@ async function saveBackupPolicyUI() {
 
 async function backupAndRefresh() {
   await backupActive();
-  setTimeout(loadBackupList, 900);
+
 }
 
 async function loadBackupList() {
   const box = document.getElementById("backupList");
   if (!box) return;
-  const r = await api().list_backups("");
+  const key = rulesLoadedForKey;
+  const r = await api().list_backups(key);
+  if (key !== rulesLoadedForKey) return;
   const items = (r && r.items) || [];
+  const recent = items.find(item => item.kind === "自动");
+  el("worldInfo").textContent = el("worldInfo").textContent.split(" ｜ ")[0] + " ｜ 最近自动备份 " + (recent?.mtime || "暂无");
   if (!items.length) {
     box.innerHTML = `<div style="color:var(--muted);font-size:12px">暂无备份记录，点击右上角「立即备份」或开启定时备份。</div>`;
     return;
@@ -2914,7 +2966,7 @@ async function loadBackupList() {
 
 function askRestore(zipName) {
   pendingRestoreZip = zipName;
-  document.getElementById("restoreDesc").textContent = `确定回档到「${zipName}」吗？软件会自动先安全关服，并把当前世界打包留底防后悔，回档完会自动重开服务器。`;
+  document.getElementById("restoreDesc").textContent = `确定回档到「${zipName}」吗？软件会自动先安全关服，并把当前世界打包留底防后悔，回档前正在运行的服务器会自动重开。`;
   document.getElementById("restoreModal").classList.add("show");
 }
 
@@ -2926,7 +2978,7 @@ async function confirmRestore() {
   const r = await api().restore_backup(name, "");
   if (!r || !r.ok) return toast((r && r.error) || "回档启动失败", "err");
   toast("正在后台安全回档，可切回控制台查看进度");
-  setTimeout(loadBackupList, 2500);
+
 }
 
 function askDeleteBackup(zipName) {

@@ -680,6 +680,17 @@ def _resolve_range_target(url: str, timeout: int = 20, log_cb=None) -> tuple[str
     raise RuntimeError(f"下载源探测失败：{last_err}")
 
 
+_range_limits = {}
+_range_lock = threading.Lock()
+
+
+def range_workers(url, total, limit):
+    from urllib.parse import urlsplit
+    with _range_lock:
+        host = urlsplit(url).hostname
+        return max(1, min(limit, _range_limits.get(host, 16), max(2, total // (2 * 1024**2))))
+
+
 def _parallel_range_download(
     url: str,
     tmp_path: Path,
@@ -711,6 +722,7 @@ def _parallel_range_download(
     if total < 2 * 1024 * 1024:
         return False
 
+    workers = range_workers(url, total, workers)
     log_cb(f"[加速] 已启用 {workers} 线程并发分段下载（共 {total / (1024 * 1024):.1f} MB）")
     ranges: list[tuple[int, int, int]] = []
     pos = 0
@@ -862,6 +874,14 @@ def _parallel_range_download(
         raise
     finally:
         abort_ev.set()
+        from urllib.parse import urlsplit
+        if not (stop_flag and stop_flag.is_set()):
+            with _range_lock:
+                rate = downloaded_box[0] / max(.01, time.time() - start_t)
+                if not completed_ok or rate < 1024**2:
+                    _range_limits[urlsplit(url).hostname] = max(2, workers // 2)
+                elif rate > 5 * 1024**2:
+                    _range_limits[urlsplit(url).hostname] = min(32, max(8, workers * 2))
         if completed_ok:
             pool.shutdown(wait=True)
         else:
@@ -1808,7 +1828,7 @@ def write_start_bat(server_dir: Path, java_exe: Path, jar_name: str, mem_gb: int
         "chcp 65001 >nul\r\n"
         f"title MC Server ({jar_name})\r\n"
         'cd /d "%~dp0"\r\n'
-        f'"{java_exe}" -Xms{mem_gb}G -Xmx{mem_gb}G -jar "{jar_name}" nogui\r\n'
+        f'"{java_exe}" -Xms1G -Xmx{mem_gb}G -jar "{jar_name}" nogui\r\n'
         "pause\r\n"
     )
     (server_dir / "start_server.bat").write_bytes(bat_content.encode("utf-8"))
@@ -1861,24 +1881,10 @@ def scan_instances(server_root: Path) -> list[dict]:
             if not d.is_dir() or d.name.startswith("."):
                 continue
             meta = read_instance_meta(d)
-            if meta:
-                meta["folder"] = d.name
-                meta["path"] = d
-                meta.setdefault("name", d.name)
-                items.append(meta)
-            elif (d / "server.jar").exists() or (d / "world").exists():
-                items.append(
-                    {
-                        "name": d.name,
-                        "folder": d.name,
-                        "path": d,
-                        "version": "",
-                        "mem_gb": 4,
-                        "port": 25565,
-                        "offline_mode": True,
-                    }
-                )
-        except OSError:
+            if meta or (d / "server.jar").exists() or (d / "world").exists() or (d / "server.properties").exists():
+                import mc_storage
+                items.append(mc_storage.normalize(d, meta))
+        except (OSError, ValueError, RuntimeError):
             continue
     return items
 
@@ -3246,7 +3252,7 @@ class MCQuickServerApp:
 
             # 5) 启动 Java 服务端
             self.set_progress(100.0, f"正在启动 {key}...")
-            cmd = [str(java_exe), f"-Xms{mem_gb}G", f"-Xmx{mem_gb}G", "-jar", "server.jar", "nogui"]
+            cmd = [str(java_exe), f"-Xms1G", f"-Xmx{mem_gb}G", "-jar", "server.jar", "nogui"]
             log_k(f"启动命令：{' '.join(cmd)}")
 
             creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
